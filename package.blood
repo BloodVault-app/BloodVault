@@ -1,0 +1,28 @@
+/// BloodVault: a native Markdown vault app.
+Package {
+    name: "bloodvault"
+    version: "0.7.8"
+    windows: Windows { icon: "docs/bloodvault.ico", product: "BloodVault", description: "BloodVault" }
+    src: "src"
+    entry: "vault.main"
+    toolchain: "0.0.27"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+    // The app has a window of its own, so Windows should not add a console.
+    // Native helpers and the JavaScript engine that runs Obsidian plugins.
+    ffi: Ffi {
+        symbols: ["bv_chat_*", "bv_js_*", "bv_canvas_*", "bv_birth", "bv_radeon_cpu_ms", "bv_portable_update"]
+        common: Link { c_sources: ["vendor/quickjs/quickjs-amalgam.c", "c/bv_js.c", "c/birth.c", "c/radeon.c", "c/chat.c", "c/bv_canvas.c", "c/portable.c"], include_dirs: ["c", "vendor/quickjs"] }
+        windows: Link { libs: ["winhttp"], c_flags: ["-std=c11", "-D_CRT_SECURE_NO_WARNINGS", "-w"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        macos: Link { libs: ["curl"], c_flags: ["-std=c11", "-w"] }
+        linux: Link { libs: ["curl", "xcb"], c_flags: ["-std=gnu11", "-w"] }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "syntax", source: .Blood }
+    ]
+}

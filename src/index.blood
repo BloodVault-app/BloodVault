@@ -1,0 +1,280 @@
+/// The whole vault in memory: note text, a folded copy for search, links and tags.
+namespace vault.index
+
+/// No note.
+pub const NONE: u32 = 0xffff_ffff
+
+/// Files past this size are listed as skipped, not loaded.
+pub const MAX_NOTE_BYTES: u64 = 8_388_608
+
+pub struct Note {
+    /// Vault path with `/`, ending in `.md`.
+    pub path: str
+    /// File name without the extension.
+    pub name: str
+    pub created: Option<std.time.DateTime> = .None
+    pub bytes: u64
+    pub modified: str = ""
+    pub text: str
+    /// Folded name, path and text.
+    pub name_fold: str
+    pub path_fold: str
+    pub text_fold: str
+    pub tags: Vec<str>
+    pub aliases: Vec<str>
+    pub links: Vec<vault.scan.Link>
+    /// Folded link targets and the note each one resolves to, parallel to `links`.
+    pub keys: Vec<str>
+    pub to: Vec<u32>
+}
+
+@derive(Eq, Show)
+pub struct Tag {
+    pub name: str
+    pub count: u64
+}
+
+/// One place that links to a note.
+@derive(Copy, Eq, Show)
+pub struct Back {
+    pub note: u32
+    pub line: u32
+}
+
+pub struct Index {
+    /// Sorted by folded path.
+    pub notes: Vec<Note> = []
+    /// Every folder that is not ignored, sorted, without a trailing `/`.
+    pub folders: Vec<str> = []
+    pub tags: Vec<Tag> = []
+    /// Folded name to the first note with it. `next` chains the others.
+    priv names: Map<str, u32> = []
+    priv next: Vec<u32> = []
+    priv alias: Map<str, u32> = []
+}
+
+pub fn Note.new(path: str, move text: str) -> Note {
+    let bytes = text.len()
+    if text.starts_with("\u{feff}") { text = text[3..bytes].clone() }
+    let f = vault.scan.facts(text)
+    let name = vault.path.stem(path)
+    let keys: Vec<str> = []
+    for l in f.links { keys.push(link_key(l.target)) }
+    Note {
+        bytes
+        name_fold: vault.scan.fold(name)
+        path_fold: vault.scan.fold(path)
+        text_fold: vault.scan.fold(text)
+        path: path.clone()
+        name: move name
+        text: move text
+        tags: move f.tags
+        aliases: move f.aliases
+        links: move f.links
+        keys: move keys
+        to: []
+    }
+}
+
+/// Link targets compare folded, with `/` separators and explicit relative paths intact.
+pub fn link_key(target: str) -> str {
+    let k = std.text.replace_ascii_byte(std.text.lower(target), '\\', '/')
+    let start: u64 = 0
+    if k.starts_with("/") { start = 1 }
+    k[start..k.len()].clone()
+}
+
+/// Path order without the extension, so "Plan" comes before "Plan B".
+priv fn order(a: str, b: str) -> std.Ordering { if bare(a) == bare(b) { a.len().cmp(b.len()) } else { bare(a).cmp(bare(b)) } }
+
+priv fn bare(path: str) -> str { vault.path.without_extension(path) }
+
+pub fn build(move notes: Vec<Note>, move folders: Vec<str>) -> Index {
+    notes.sort_by { a, b => order(a.path_fold, b.path_fold) }
+    folders.sort_by { a, b => a.cmp(b) }
+    let ix = Index { notes: move notes, folders: move folders }
+    ix.relink()
+    ix
+}
+
+pub fn Index.len(ix: Index) -> u64 { ix.notes.len() }
+
+/// Rebuilds the name tables, every resolved link and the tag counts.
+pub fn Index.relink(mut ix: Index) {
+    let n = ix.notes.len()
+    let names: Map<str, u32> = Map.with_capacity(n)
+    let alias: Map<str, u32> = Map.new()
+    let next: Vec<u32> = Vec.filled(n, NONE)
+    // Backwards, so each chain runs in path order.
+    for back in 0..n {
+        let i = n - 1 - back
+        let key = vault.scan.name_key(ix.notes[i].name)
+        next[i] = names.lookup(key) ?? NONE
+        names.insert(move key, i.to_u32())
+        for a in ix.notes[i].aliases { alias.insert(vault.scan.name_key(a), i.to_u32()) }
+    }
+    ix.names = move names
+    ix.alias = move alias
+    ix.next = move next
+    for i in 0..n { ix.link_note(i) }
+    ix.count_tags()
+}
+
+priv fn Index.link_note(mut ix: Index, i: u64) {
+    let to: Vec<u32> = Vec.with_capacity(ix.notes[i].keys.len())
+    for k in ix.notes[i].keys { to.push(ix.find_key(k, i.to_u32()) ?? NONE) }
+    ix.notes[i].to = move to
+}
+
+priv fn Index.count_tags(mut ix: Index) {
+    let seen: Map<str, u64> = Map.new()
+    let tags: Vec<Tag> = []
+    for note in ix.notes {
+        for t in note.tags {
+            let key = vault.scan.fold(t)
+            if seen.lookup(key) is .Some(at) { tags[at].count += 1 } else {
+                seen.insert(move key, tags.len())
+                tags.push(Tag { name: t.clone(), count: 1 })
+            }
+        }
+    }
+    tags.sort_by { a, b =>
+        let by = b.count.cmp(a.count)
+        if by is .Equal { a.name.cmp(b.name) } else { by }
+    }
+    ix.tags = move tags
+}
+
+/// Resolves a folded key the way Obsidian does: the same folder first, then the shortest path.
+/// Only indexed notes can come back, so a link can never name a file outside the vault.
+priv fn Index.find_key(ix: Index, raw: str, from: u32) -> Option<u32> {
+    if raw.is_empty() { return if from == NONE { .None } else { .Some(from) } }
+    if raw.starts_with("../") || raw.starts_with("./") {
+        if from == NONE { return .None }
+        let full = vault.path.relative(vault.path.folder(ix.notes[from.to_u64()].path), raw)?
+        if full.ends_with(".markdown") { return ix.find_path(full) }
+        if ix.find_path("$full.md") is .Some(id) { return .Some(id) }
+        return ix.find_path("$full.markdown")
+    }
+    if raw.ends_with(".markdown") {
+        if from != NONE {
+            let folder = vault.path.folder(ix.notes[from.to_u64()].path)
+            if !folder.is_empty() && ix.find_path("$folder/$raw") is .Some(id) { return .Some(id) }
+        }
+        if ix.find_path(raw) is .Some(id) { return .Some(id) }
+    }
+    let key = vault.scan.name_key(raw)
+    let slash = std.text.rfind(key, "/") catch { NotFound {} => std.u64.MAX }
+    let base: str = if slash == std.u64.MAX { key.clone() } else { key[slash + 1..key.len()].clone() }
+    let home: str = if from == NONE { "" } else { vault.scan.name_key(vault.path.folder(ix.notes[from.to_u64()].path)) }
+    let best = NONE
+    let best_len = std.u64.MAX
+    let best_exact = false
+    let at = ix.names.lookup(base) ?? NONE
+    while at != NONE {
+        let p = vault.scan.name_key(ix.notes[at.to_u64()].path)
+        let stem_end = p.len() - vault.path.extension_len(p)
+        let fits = slash == std.u64.MAX || (stem_end >= key.len() && p.is_char_boundary(stem_end - key.len())
+            && p[stem_end - key.len()..stem_end] == key
+            && (stem_end == key.len() || p.byte(stem_end - key.len() - 1) == '/'))
+        if fits {
+            // Some filesystems can hold both spellings of a decomposed name.
+            let local = from != NONE && slash == std.u64.MAX && vault.path.folder(p) == home
+            let distance = if local { 0 } else { p.len() }
+            let exact = std.text.lower(bare(ix.notes[at.to_u64()].path)).ends_with(raw)
+            if local && exact { return .Some(at) }
+            if distance < best_len || (distance == best_len && exact && !best_exact) {
+                best = at
+                best_len = distance
+                best_exact = exact
+            }
+        }
+        at = ix.next[at.to_u64()]
+    }
+    if best != NONE { return .Some(best) }
+    ix.alias.lookup(key)
+}
+
+/// The note `target` names, as seen from note `from` (or [[NONE]]).
+pub fn Index.resolve(ix: Index, target: str, from: u32) -> Option<u32> {
+    ix.find_key(link_key(target), from)
+}
+
+pub fn Index.find_path(ix: Index, path: str) -> Option<u32> {
+    let first = ix.names.lookup(vault.scan.name_key(vault.path.stem(path))) ?? NONE
+    let at = first
+    while at != NONE {
+        if ix.notes[at.to_u64()].path == path { return .Some(at) }
+        at = ix.next[at.to_u64()]
+    }
+    let key = vault.scan.name_key(path)
+    at = first
+    while at != NONE {
+        if vault.scan.name_key(ix.notes[at.to_u64()].path) == key { return .Some(at) }
+        at = ix.next[at.to_u64()]
+    }
+    .None
+}
+
+/// Every link to `id` from another note, in path and line order.
+pub fn Index.backlinks(ix: Index, id: u32) -> Vec<Back> {
+    let out: Vec<Back> = []
+    for i in 0..ix.notes.len() {
+        if i.to_u32() == id { continue }
+        for j in 0..ix.notes[i].to.len() {
+            if ix.notes[i].to[j] == id { out.push(Back { note: i.to_u32(), line: ix.notes[i].links[j].line }) }
+        }
+    }
+    out
+}
+
+/// Adds or replaces the note at `path`.
+pub fn Index.put(mut ix: Index, path: str, move text: str) {
+    let fresh = Note.new(path, move text)
+    if ix.find_path(path) is .Some(id) && ix.notes[id.to_u64()].path == path {
+        let i = id.to_u64()
+        let same_alias = ix.notes[i].aliases == fresh.aliases
+        fresh.path = ix.notes[i].path.clone()
+        ix.notes[i] = move fresh
+        if same_alias {
+            ix.link_note(i)
+            ix.count_tags()
+        } else { ix.relink() }
+        return
+    }
+    let at: u64 = 0
+    while at < ix.notes.len() && !(order(fresh.path_fold, ix.notes[at].path_fold) is .Less) { at += 1 }
+    ix.notes.insert(at, move fresh) catch { NotFound {} => return }
+    ix.add_folders(path)
+    ix.relink()
+}
+
+pub fn Index.drop(mut ix: Index, path: str) {
+    if ix.find_path(path) is .Some(id) {
+        let _ = ix.notes.remove(id.to_u64()) catch { NotFound {} => return }
+        ix.relink()
+    }
+}
+
+priv fn Index.add_folders(mut ix: Index, path: str) {
+    let dir = vault.path.folder(path)
+    while !dir.is_empty() {
+        if !ix.folders.contains(dir) {
+            ix.folders.push(dir.clone())
+            ix.folders.sort_by { a, b => a.cmp(b) }
+        }
+        dir = vault.path.folder(dir)
+    }
+}
+
+/// Zero-based line `line` of `text`, without its line ending.
+pub fn line_at(text: str, line: u32) -> str {
+    let n = text.len()
+    let at: u64 = 0
+    for _i in 0..line.to_u64() {
+        at = std.bytes.find_byte(text, at, n, '\n') + 1
+        if at > n { return "" }
+    }
+    let end = std.bytes.find_byte(text, at, n, '\n')
+    text[at..end].trim()
+}

@@ -1,0 +1,114 @@
+/// Markdown is authoritative. Offsets only belong to the tab revision they came from.
+namespace vault.kanban
+
+pub const TOP: f32 = 54.0
+pub const HEIGHT: f32 = 78.0
+
+pub struct Card {
+    pub a: u64
+    pub b: u64
+    pub box: u64
+    pub done: bool
+    pub text: str
+}
+pub struct Lane {
+    pub title: str
+    pub cards: Vec<Card> = []
+    pub end: u64
+}
+pub struct Board {
+    pub lanes: Vec<Lane> = []
+    pub first: u64 = 0
+    pub y: f32 = 0.0
+    pub held: Option<(u64,u64)> = .None
+    pub x: f32 = 0.0
+    pub pointer: f32 = 0.0
+}
+
+pub fn read(text: str) -> Option<Board> {
+    let board = false
+    for f in vault.scan.fields(text) { if f.key == "kanban-plugin" { board = true } }
+    if !board { return .None }
+    let b = Board {}
+    let at = vault.scan.body_start(text)
+    let n = text.len()
+    let fence = ""
+    let archive = false
+    while at < n {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let line = text[at..end].clone()
+        let next = std.num.min(end + 1, n)
+        let a = at
+        at = next
+        let raw = line.trim()
+        if !fence.is_empty() {
+            if raw.starts_with(fence) { fence = "" }
+            continue
+        }
+        if raw.starts_with("%% kanban:settings") { break }
+        if raw.starts_with("~~~") || raw.starts_with("\x60\x60\x60") { fence = raw[0..3].clone(); continue }
+        if raw == "***" || raw == "---" { archive = true; continue }
+        if line.starts_with("#") {
+            let level: u64 = 0
+            while level < line.len() && line.byte(level) == '#' { level += 1 }
+            if level > 6 || level >= line.len() || line.byte(level) != ' ' { continue }
+            if archive { break }
+            b.lanes.push(Lane { title: line[level..line.len()].trim(), end: next })
+            continue
+        }
+        if b.lanes.is_empty() { continue }
+        let i = b.lanes.len() - 1
+        let count = b.lanes[i].cards.len()
+        if line.starts_with("- [") || line.starts_with("* [") || line.starts_with("+ [") {
+            if line.len() < 5 || line.byte(4) != ']' { continue }
+            let state = line.byte(3)
+            b.lanes[i].cards.push(Card { a, b: next, box: a + 2, done: state == 'x' || state == 'X', text: line[5..line.len()].trim() })
+            b.lanes[i].end = next
+        } else if count > 0 && (line.starts_with("  ") || line.starts_with("\t")) && !raw.is_empty() {
+            b.lanes[i].cards[count - 1].b = next
+            b.lanes[i].end = next
+        } else if count == 0 && !archive && !raw.is_empty() { b.lanes[i].end = next }
+    }
+    if b.lanes.is_empty() { .None } else { .Some(b) }
+}
+
+/// Move one complete card before a slot, keeping the rest of the document verbatim.
+pub fn Board.reorder(b: Board, text: str, lane: u64, index: u64, dest: u64, slot: u64) -> Option<str> {
+    if lane >= b.lanes.len() || dest >= b.lanes.len() || index >= b.lanes[lane].cards.len() { return .None }
+    let c = b.lanes[lane].cards[index]
+    let target = b.lanes[dest]
+    let pos = if slot >= target.cards.len() { target.end } else { target.cards[slot].a }
+    if pos >= c.a && pos <= c.b { return .None }
+    let n = text.len()
+    let eol: str = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let moved = text[c.a..c.b].clone()
+    if pos > 0 && text.byte(pos - 1) != '\n' { moved = "$eol$moved" }
+    if !moved.ends_with("\n") && pos < n { moved.push(eol) }
+    let out = ""
+    if pos < c.a {
+        out.push(text[0..pos]); out.push(moved); out.push(text[pos..c.a]); out.push(text[c.b..n])
+    } else {
+        out.push(text[0..c.a]); out.push(text[c.b..pos]); out.push(moved); out.push(text[pos..n])
+    }
+    .Some(out)
+}
+
+pub fn Board.visible(b: Board, w: f32) -> u64 {
+    std.num.min(b.lanes.len(), std.num.max(1, (w / 218.0).to_u64()))
+}
+
+pub fn Board.point(b: Board, w: f32, x: f32, y: f32) -> Option<(u64,u64)> {
+    if x < 0.0 || x >= w || y < TOP { return .None }
+    let lane = b.first + (x / (w / b.visible(w).to_f32())).to_u64()
+    if lane >= b.lanes.len() { return .None }
+    .Some((lane, ((y - TOP + b.y) / HEIGHT).to_u64()))
+}
+
+pub fn Board.scroll(mut b: Board, w: f32, h: f32, dx: f32, dy: f32) {
+    if dx < 0.0 && b.first > 0 { b.first -= 1 }
+    if dx > 0.0 { b.first += 1 }
+    b.first = std.num.min(b.first, b.lanes.len() - b.visible(w))
+    let rows: u64 = 0
+    for lane in b.lanes { rows = std.num.max(rows, lane.cards.len()) }
+    b.y = std.num.max(0.0, std.num.min(b.y + dy, rows.to_f32() * HEIGHT + TOP + 12.0 - h))
+}

@@ -1,0 +1,440 @@
+/// Parse the entire query before inspecting any notes.
+namespace vault.dql
+
+priv struct Expr { op: str, arg: str = "", a: u64 = 0, b: u64 = 0 }
+priv struct Plan {
+    words: Vec<str> = []
+    pos: u64 = 0
+    nodes: Vec<Expr> = [Expr { op: "all" }]
+    kind: str = ""
+    names: Vec<str> = []
+    cols: Vec<u64> = []
+    source: u64 = 0
+    filter: u64 = 0
+    order: Vec<(u64, bool)> = []
+    limit: u64 = std.u64.MAX
+    today: str
+    metadata: bool = false
+    why: str = ""
+}
+
+priv fn Plan.lex(mut p: Plan, s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if p.words.len() >= 256 { p.why = "query too long"; return false }
+        let c = s.byte(i)
+        if c <= 32 { i += 1; continue }
+        let start = i
+        i += 1
+        if c == '"' {
+            i = std.bytes.find_byte(s, i, n, '"')
+            if i == n { p.why = "unclosed string"; return false }
+            i += 1
+        } else if c == '[' && i < n && s.byte(i) == '[' {
+            i = vault.scan.wikilink_end(s, start)
+            if i == 0 { p.why = "unclosed link"; return false }
+        } else if c == '=' || c == '!' || c == '<' || c == '>' {
+            if i < n && s.byte(i) == '=' { i += 1 }
+        } else if c == '#' || c == '_' || c >= 128 || std.text.is_ascii_alnum(c) {
+            while i < n && (vault.scan.is_tag_byte(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+        }
+        p.words.push(s[start..i].clone())
+    }
+    true
+}
+
+priv fn Plan.peek(p: Plan) -> str { if p.pos < p.words.len() { p.words[p.pos].clone() } else { "" } }
+priv fn Plan.eat(mut p: Plan, word: str) -> bool {
+    if !std.text.eq_ignore_ascii_case(p.peek(), word) { return false }
+    p.pos += 1
+    true
+}
+priv fn Plan.next(mut p: Plan) -> str {
+    let word = p.peek()
+    if !word.is_empty() { p.pos += 1 }
+    word
+}
+priv fn inner(s: str, n: u64) -> str { s[n..s.len() - n].clone() }
+priv fn Plan.node(mut p: Plan, op: str, arg: str = "", a: u64 = 0, b: u64 = 0) -> u64 {
+    p.nodes.push(Expr { op: op.clone(), arg: arg.clone(), a, b })
+    p.nodes.len() - 1
+}
+priv fn iso(s: str) -> bool {
+    if s.len() != 10 || s.byte(4) != '-' || s.byte(7) != '-' { return false }
+    let _ = std.time.parse_rfc3339("${s}T00:00:00Z") catch { std.Malformed { .. } => return false }
+    true
+}
+
+priv fn Plan.atom(mut p: Plan, source: bool) -> Option<u64> {
+    if p.eat("(") {
+        let a = p.expr(source, 1)?
+        if !p.eat(")") { return .None }
+        return .Some(a)
+    }
+    if p.eat("!") || p.eat("not") || (source && p.eat("-")) {
+        let a = p.atom(source)?
+        return .Some(p.node("not", "", a))
+    }
+    let token = p.next()
+    let low = std.text.ascii_lower_str(token)
+    if token.is_empty() { return .None }
+    if token.starts_with("\"") {
+        let arg = inner(token, 1)
+        if source && arg.ends_with("/") { p.why = "trailing slash in folder"; return .None }
+        return .Some(p.node(if source { "folder" } else { "string" }, arg))
+    }
+    if token.starts_with("[[") { return .Some(p.node(if source { "link" } else { "literal" }, vault.scan.link_target(inner(token, 2)))) }
+    if source {
+        if token.starts_with("#") && token.len() > 1 { return .Some(p.node("tag", low[1..low.len()].clone())) }
+        if low == "outgoing" && p.eat("(") {
+            let link = p.next()
+            if link.starts_with("[[") && p.eat(")") { return .Some(p.node("out", vault.scan.link_target(inner(link, 2)))) }
+        }
+        return .None
+    }
+    if low == "contains" && p.eat("(") {
+        let a = p.expr(false, 1)?
+        if !p.eat(",") { return .None }
+        let b = p.expr(false, 1)?
+        if !p.eat(")") { return .None }
+        return .Some(p.node("contains", "", a, b))
+    }
+    if low == "date" && p.eat("(") {
+        let d = p.next()
+        if !p.eat(")") { return .None }
+        let relative = d == "today" || d == "tomorrow" || d == "yesterday"
+        let day = if relative { p.today.clone() } else if d.starts_with("\"") { inner(d, 1) } else { d.clone() }
+        if !iso(day) { p.why = "date($d)"; return .None }
+        let offset: i64 = if d == "tomorrow" { 1 } else if d == "yesterday" { -1 } else { 0 }
+        if p.peek() == "-" || p.peek() == "+" {
+            let neg = p.next() == "-"
+            if !p.eat("dur") || !p.eat("(") { p.why = "date arithmetic"; return .None }
+            let amount = std.num.parse_i64(p.next()) ?? return .None
+            if amount < 0 || amount > 36500 { return .None }
+            let unit = std.text.ascii_lower_str(p.next())
+            if !p.eat(")") { return .None }
+            let scale: i64 = if unit == "day" || unit == "days" { 1 } else if unit == "week" || unit == "weeks" { 7 } else { p.why = "dur($unit)"; return .None }
+            offset += amount * scale * (if neg { -1 } else { 1 })
+        }
+        if offset != 0 {
+            let instant = std.time.parse_rfc3339("${day}T00:00:00Z") catch { std.Malformed { .. } => return .None }
+            let shifted = std.time.add_days(std.time.utc(instant).date, offset)
+            day = "$shifted"
+        }
+        return .Some(p.node("literal", day))
+    }
+    if low == "-" {
+        let num = p.next()
+        let _ = std.num.parse_f64(num) ?? return .None
+        return .Some(p.node("literal", "-$num"))
+    }
+    if one(["true","false","null"], low) || (try { std.num.parse_f64(low)? }).ok() is .Some(_) { return .Some(p.node("literal", low)) }
+    if one(["group","flatten","sort","from","limit","where","and","or","as"], low) { p.why = token; return .None }
+    if low.starts_with("file.") {
+        if !one(["file.name","file.path","file.folder","file.ext","file.link","file.size","file.tags","file.etags","file.aliases","file.day","file.mtime","file.mday","file.ctime","file.cday","file.outlinks","file.inlinks"], low) {
+            p.why = low
+            return .None
+        }
+        if low == "file.day" { p.metadata = true }
+    } else {
+        if low.contains(".") || low.contains("/") || !vault.scan.is_tag_byte(low.byte(0)) || std.text.is_ascii_digit(low.byte(0)) || p.peek() == "(" { p.why = token; return .None }
+        p.metadata = true
+    }
+    .Some(p.node("field", low))
+}
+
+priv fn Plan.expr(mut p: Plan, source: bool, min: u64) -> Option<u64> {
+    let a = p.atom(source)?
+    loop {
+        let op = std.text.ascii_lower_str(p.peek())
+        let power: u64 = if op == "or" { 1 } else if op == "and" { 2 }
+            else if !source && one(["=", "==", "!=", ">", "<", ">=", "<="], op) { 3 } else { 0 }
+        if power < min { break }
+        p.pos += 1
+        let b = p.expr(source, power + 1)?
+        a = p.node(op, "", a, b)
+    }
+    .Some(a)
+}
+
+priv fn Plan.parse(mut p: Plan) -> Option<bool> {
+    p.kind = std.text.ascii_lower_str(p.next())
+    if !one(["list","table","task"], p.kind) { return .None }
+    if p.kind != "task" {
+        if p.eat("without") {
+            if !p.eat("id") { return .None }
+        } else {
+            p.names.push("File")
+            let id = p.node("field", "file.link")
+            p.cols.push(id)
+        }
+        if !p.peek().is_empty() && !one(["from","where","sort","limit"], std.text.ascii_lower_str(p.peek())) {
+            loop {
+                let name = p.peek()
+                let col = p.expr(false, 1)?
+                if p.eat("as") {
+                    name = p.next()
+                    if name.is_empty() { return .None }
+                    if name.starts_with("\"") { name = inner(name, 1) }
+                }
+                p.names.push(name)
+                p.cols.push(col)
+                if p.kind == "list" || !p.eat(",") { break }
+            }
+        }
+        if p.cols.is_empty() || p.cols.len() > 12 { p.why = "column count"; return .None }
+    }
+    if p.eat("from") { p.source = p.expr(true, 1)? }
+    while p.eat("where") {
+        let b = p.expr(false, 1)?
+        p.filter = p.node("and", "", p.filter, b)
+    }
+    if p.eat("sort") {
+        loop {
+            let key = p.expr(false, 1)?
+            let desc = p.eat("desc")
+            if !desc { let _ = p.eat("asc") }
+            p.order.push((key, desc))
+            if !p.eat(",") { break }
+        }
+    }
+    if p.eat("limit") { p.limit = std.num.parse_u64(p.next()) ?? return .None }
+    if p.pos < p.words.len() { p.why = p.peek(); return .None }
+    .Some(true)
+}
+
+priv fn one(words: Vec<str>, word: str) -> bool { words.contains(word) }
+
+pub struct Row {
+    pub id: u32
+    pub cells: Vec<str> = []
+    pub line: u32 = 0
+    pub task: str = ""
+    pub done: bool = false
+    priv keys: Vec<Value> = []
+}
+pub struct Results {
+    pub error: str = ""
+    pub headings: Vec<str> = []
+    pub links: Vec<bool> = []
+    pub rows: Vec<Row> = []
+}
+
+priv struct Value { text: str = "", missing: bool = false, list: bool = false }
+priv fn val(s: str) -> Value { Value { text: s.clone() } }
+priv fn flag(b: bool) -> Value { val(if b { "true" } else { "false" }) }
+priv fn truth(v: Value) -> bool { !v.missing && !v.text.is_empty() && v.text != "false" && v.text != "0" }
+priv fn compare(a: Value, b: Value) -> std.Ordering {
+    if a.missing || b.missing { return if a.missing == b.missing { .Equal } else if a.missing { .Less } else { .Greater } }
+    if (try { std.num.parse_f64(a.text)? }).ok() is .Some(x) && (try { std.num.parse_f64(b.text)? }).ok() is .Some(y) {
+        return if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    }
+    a.text.cmp(b.text)
+}
+
+priv fn metadata(text: str, page: bool = false) -> Vec<vault.scan.Field> {
+    let fields = vault.scan.fields(text)
+    if !text.contains("::") { return fields }
+    let skip = vault.app.fences(text)
+    let i: u64 = 0
+    for line in text.lines() {
+        i += 1
+        if i <= skip.len() && skip[i - 1] { continue }
+        let rest = line.trim()
+        if page && (rest.starts_with("- [") || rest.starts_with("* [") || rest.starts_with("+ [")) { continue }
+        while rest.contains("::") {
+            let cut = rest.find("::") ?? break
+            let left = rest[0..cut].clone()
+            let key = left.trim()
+            let end = rest.len()
+            for pair in ["[]","()"] {
+                if (try { std.text.rfind(left, pair[0..1])? }).ok() is .Some(at) && !left[at..cut].contains(pair[1..2]) {
+                    key = left[at + 1..cut].trim()
+                    end = std.bytes.find_byte(rest, cut + 2, rest.len(), pair.byte(1))
+                }
+            }
+            let raw = rest[cut + 2..end].trim()
+            if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") { raw = inner(raw, 1) }
+            fields.push(vault.scan.Field { key: key.replace("**",""), value: raw })
+            if end >= rest.len() { break }
+            rest = rest[end + 1..rest.len()].trim()
+        }
+    }
+    fields
+}
+
+priv fn add(mut v: Value, s: str) {
+    if !v.text.is_empty() { v.text.push(", ") }
+    v.text.push(s)
+}
+priv fn field(ix: vault.index.Index, fields: Vec<vault.scan.Field>, r: Row, key: str) -> Value {
+    let note = ix.notes[r.id.to_u64()]
+    if key == "file.name" || key == "file.link" { return val(note.name) }
+    if key == "file.path" { return val(note.path) }
+    if key == "file.folder" { return val(vault.path.folder(note.path)) }
+    if key == "file.ext" { return val("md") }
+    if key == "file.size" { return val("${note.bytes}") }
+    if key == "file.ctime" && note.created is .Some(at) { return val("$at") }
+    if key == "file.cday" && note.created is .Some(at) { return val("${at.date}") }
+    if key == "file.mtime" { return val(note.modified) }
+    if key == "file.mday" && note.modified.len() >= 10 { return val(note.modified[0..10].clone()) }
+    if key == "file.day" {
+        let s = note.name
+        for i in 0..s.len() {
+            if !std.text.is_ascii_digit(s.byte(i)) { continue }
+            if i + 10 <= s.len() && s.is_char_boundary(i + 10) && iso(s[i..i + 10]) { return val(s[i..i + 10].clone()) }
+            if i + 8 <= s.len() && std.bytes.find_non_ascii(s, i, i + 8) == i + 8 {
+                let day = "${s[i..i + 4]}-${s[i + 4..i + 6]}-${s[i + 6..i + 8]}"
+                if iso(day) { return val(day) }
+            }
+        }
+    }
+    let v = Value { list: true }
+    if key == "file.etags" || key == "file.tags" {
+        let seen: Vec<str> = []
+        for tag in note.tags {
+            let name = ""
+            for part in tag.split("/") {
+                if !name.is_empty() { name.push("/") }
+                name.push(part)
+                if (name == tag || key == "file.tags") && !seen.contains(name) { seen.push(name.clone()); add(mut v, "#$name") }
+            }
+        }
+        return v
+    }
+    if key == "file.aliases" { for a in note.aliases { add(mut v, a) }; return v }
+    if key == "file.outlinks" { for l in note.links { add(mut v, l.target) }; return v }
+    if key == "file.inlinks" { for other in ix.notes { if other.to.contains(r.id) { add(mut v, other.name) } }; return v }
+    if !r.task.is_empty() {
+        if key == "completed" || key == "checked" { return flag(r.done) }
+        if key == "text" { return val(r.task) }
+        if key == "line" { return val("${r.line}") }
+        if key == "path" { return val(note.path) }
+        if key == "tags" {
+            for t in vault.scan.facts(r.task).tags { add(mut v, "#$t") }
+            return v
+        }
+        if key == "due" && r.task.contains("\u{1f4c5}") {
+            let pos = (r.task.find("\u{1f4c5}") ?? 0) + "\u{1f4c5}".len()
+            let tail = r.task[pos..r.task.len()].trim()
+            if tail.len() >= 10 && tail.is_char_boundary(10) && iso(tail[0..10]) { return val(tail[0..10].clone()) }
+        }
+        for f in metadata(r.task) { if std.text.ascii_lower_str(f.key) == key { return val(f.value) } }
+    }
+    let want = if key == "file.day" { "date" } else { key.clone() }
+    let found = false
+    v.list = false
+    for f in fields {
+        if std.text.lower(f.key).replace(" ", "-") == want {
+            if found || f.value.contains(", ") { v.list = true }
+            add(mut v, f.value)
+            found = true
+        }
+    }
+    if found { v } else { Value { missing: true } }
+}
+
+priv fn Plan.eval(p: Plan, ix: vault.index.Index, fields: Vec<vault.scan.Field>, r: Row, at: u64) -> Value {
+    let e = p.nodes[at]
+    let note = ix.notes[r.id.to_u64()]
+    let s = e.arg
+    match e.op {
+        "all" => return flag(true)
+        "string" => return val(s)
+        "literal" => return if s == "null" { Value { missing: true } } else { val(s) }
+        "field" => return field(ix, fields, r, s)
+        "folder" => return flag(s.is_empty() || note.path.starts_with("$s/") || note.path == s || vault.path.without_extension(note.path) == s)
+        "tag" => {
+            for t in note.tags {
+                let low = std.text.ascii_lower_str(t)
+                if low == s || low.starts_with("$s/") { return flag(true) }
+            }
+            return flag(false)
+        }
+        "link" => {
+            if ix.resolve(s, vault.index.NONE) is .Some(id) { return flag(note.to.contains(id)) }
+            return flag(note.keys.contains(vault.index.link_key(s)))
+        }
+        "out" => {
+            if ix.resolve(s, vault.index.NONE) is .Some(id) { return flag(ix.notes[id.to_u64()].to.contains(r.id)) }
+            return flag(false)
+        }
+        _ => {}
+    }
+    let a = p.eval(ix, fields, r, e.a)
+    if e.op == "not" { return flag(!truth(a)) }
+    if e.op == "and" && !truth(a) { return flag(false) }
+    if e.op == "or" && truth(a) { return flag(true) }
+    let b = p.eval(ix, fields, r, e.b)
+    if e.op == "and" || e.op == "or" { return flag(truth(b)) }
+    if e.op == "contains" {
+        if !a.list { return flag(a.text.contains(b.text)) }
+        for item in a.text.split(", ") { if item == b.text { return flag(true) } }
+        return flag(false)
+    }
+    let cmp = compare(a, b)
+    flag(match e.op {
+        ">" => cmp is .Greater
+        "<" => cmp is .Less
+        ">=" => !(cmp is .Less)
+        "<=" => !(cmp is .Greater)
+        "!=" => !(cmp is .Equal)
+        _ => cmp is .Equal
+    })
+}
+
+priv fn Plan.collect(p: Plan, ix: vault.index.Index, fields: Vec<vault.scan.Field>, move r: Row, mut rows: Vec<Row>) {
+    if !truth(p.eval(ix, fields, r, p.filter)) { return }
+    for k in p.order {
+        let x = p.eval(ix, fields, r, k.0)
+        r.keys.push(x)
+    }
+    for col in p.cols {
+        let x = p.eval(ix, fields, r, col)
+        r.cells.push(if x.missing { "-" } else { x.text })
+    }
+    rows.push(move r)
+}
+
+pub fn run(ix: vault.index.Index, query: str, today: str = "", skipped: u64 = 0) -> Results {
+    let p = Plan { today: today.clone() }
+    if !p.lex(query) || p.parse() is .None {
+        let why = if !p.why.is_empty() { p.why.clone() } else if p.pos > 0 { p.words[p.pos - 1].clone() } else { "empty query" }
+        return Results { error: "Unsupported Dataview syntax near $why" }
+    }
+    if skipped != 0 { return Results { error: "Dataview unavailable: $skipped files could not be read" } }
+    let res = Results {}
+    if p.kind == "table" { res.headings = p.names.clone() }
+    for col in p.cols { res.links.push(p.nodes[col].arg == "file.link") }
+    for i in 0..ix.len() {
+        let id = i.to_u32()
+        if !truth(p.eval(ix, [], Row { id }, p.source)) { continue }
+        let note = ix.notes[i]
+        if note.created is .None {
+            for e in p.nodes { if e.op == "field" && (e.arg == "file.ctime" || e.arg == "file.cday") { return Results { error: "Missing creation date: ${note.path}" } } }
+        }
+        if note.modified.is_empty() {
+            for e in p.nodes { if e.op == "field" && (e.arg == "file.mtime" || e.arg == "file.mday") { return Results { error: "Missing modification date: ${note.path}" } } }
+        }
+        let fields: Vec<vault.scan.Field> = if p.metadata { metadata(note.text, true) } else { [] }
+        if p.kind == "task" {
+            let tasks = vault.tasks.scan(note.text, true) ?? return Results { error: "Unsupported task status or empty task in ${note.path}" }
+            for t in tasks {
+                p.collect(ix, fields, Row { id, line: t.line, task: t.text.clone(), done: t.done }, mut res.rows)
+            }
+        } else { p.collect(ix, fields, Row { id }, mut res.rows) }
+    }
+    if !p.order.is_empty() {
+        res.rows.sort_by { a, b =>
+            let cmp = std.Ordering.Equal
+            for k in 0..p.order.len() {
+                cmp = if p.order[k].1 { compare(b.keys[k], a.keys[k]) } else { compare(a.keys[k], b.keys[k]) }
+                if !(cmp is .Equal) { break }
+            }
+            cmp
+        }
+    }
+    while res.rows.len() > p.limit { let _ = res.rows.pop() catch { NotFound {} => break } }
+    res
+}

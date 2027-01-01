@@ -1,0 +1,220 @@
+/// Vault paths are relative, use `/`, and can never leave the vault root.
+namespace vault.path
+
+priv const RESERVED: [str; 22] = [
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]
+
+/// True when `b` can appear in a file name on both Windows and Linux.
+priv fn is_name_byte(b: u8) -> bool {
+    if b < 32 || b == 127 { return false }
+    match b {
+        '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\' => false
+        _ => true
+    }
+}
+
+/// One path component a vault accepts: no traversal, no device names, no trailing dot or space.
+priv fn is_component(part: str) -> bool {
+    if part.is_empty() || part == "." || part == ".." || part.len() > 240 { return false }
+    for i in 0..part.len() { if !is_name_byte(part.byte(i)) { return false } }
+    if part.starts_with(" ") || part.ends_with(" ") || part.ends_with(".") { return false }
+    let dot = part.find(".") ?? part.len()
+    let low = std.text.ascii_lower_str(part[0..dot].clone())
+    let stem = std.text.trim_end_view(low)
+    for name in RESERVED { if stem == name { return false } }
+    true
+}
+
+/// Normalizes a user or link supplied path. `.None` when it is absolute, empty, names a drive or
+/// a stream, or has a `..` component. Backslashes count as separators on every system.
+pub fn clean(raw: str) -> Option<str> {
+    let text = std.text.replace_ascii_byte(raw.trim(), '\\', '/')
+    if text.is_empty() || text.starts_with("/") || text.ends_with("/") { return .None }
+    let out = ""
+    for part in text.split("/") {
+        if part == "." { continue }
+        if !is_component(part) { return .None }
+        if !out.is_empty() { out.push("/") }
+        out.push(part)
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// [[clean]] plus a `.md` extension when the name has none.
+pub fn clean_note(raw: str) -> Option<str> {
+    let rel = clean(raw)?
+    if !is_markdown(rel) { rel.push(".md") }
+    .Some(rel)
+}
+
+pub fn is_markdown(name: str) -> bool {
+    extension_len(name) > 0
+}
+
+pub fn extension_len(name: str) -> u64 {
+    let n = name.len()
+    if n > 3 && name.byte(n - 3) == '.' && std.text.eq_ignore_ascii_case(name[n - 3..n], ".md") { return 3 }
+    if n > 9 && name.byte(n - 9) == '.' && std.text.eq_ignore_ascii_case(name[n - 9..n], ".markdown") { return 9 }
+    0
+}
+
+pub fn without_extension(name: str) -> str {
+    name[0..name.len() - extension_len(name)].clone()
+}
+
+pub fn is_canvas(name: str) -> bool {
+    let n = name.len()
+    n > 7 && std.text.eq_ignore_ascii_case(name[std.text.floor_char_boundary(name, n - 7)..n], ".canvas")
+}
+
+/// The absolute path of `rel`, or `.None` when `rel` would leave `root`.
+pub fn resolve(root: str, rel: str) -> Option<str> {
+    let safe = clean(rel)?
+    let out = root.clone()
+    if !out.ends_with("/") && !out.ends_with("\\") { out.push("/") }
+    out.push(safe)
+    .Some(out)
+}
+
+/// True when the resolved path `path` is `root` or lies below it.
+pub fn contains(root: str, path: str) -> bool {
+    let r = std.text.replace_ascii_byte(root, '\\', '/')
+    let p = std.text.replace_ascii_byte(path, '\\', '/')
+    while r.ends_with("/") { r = r[0..r.len() - 1].clone() }
+    if p.len() < r.len() || !p.is_char_boundary(r.len()) { return false }
+    let head = p[0..r.len()]
+    let same = if std.os.windows() { std.text.eq_ignore_ascii_case(head, r) } else { head == r }
+    same && (p.len() == r.len() || p.byte(r.len()) == '/')
+}
+
+/// Pictures a note can show in place.
+pub fn is_picture(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"] {
+        if low.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// The picture `name` points at from a note in `folder`: beside the note, then from the vault
+/// root, then by file name anywhere. Only paths of `files` come back, so nothing outside the
+/// vault can be named.
+pub fn find_picture(files: Vec<str>, folder: str, name: str) -> Option<str> {
+    // An explicit vault-root link cannot be shadowed by a nearer picture.
+    if name.starts_with("/") {
+        let rel = clean(name[1..name.len()].clone())?
+        for file in files { if file == rel { return .Some(file.clone()) } }
+        return .None
+    }
+    let want = clean(name)?
+    if !folder.is_empty() {
+        let near = "$folder/$want"
+        for f in files { if std.text.eq_ignore_ascii_case(f, near) { return .Some(f.clone()) } }
+    }
+    for f in files { if std.text.eq_ignore_ascii_case(f, want) { return .Some(f.clone()) } }
+    let tail = "/$want"
+    let best: u64 = files.len()
+    for i in 0..files.len() {
+        let f: str = files[i].clone()
+        if f.len() <= tail.len() || !f.is_char_boundary(f.len() - tail.len()) { continue }
+        if !std.text.eq_ignore_ascii_case(f[f.len() - tail.len()..f.len()], tail) { continue }
+        if best == files.len() || f.len() < files[best].len() { best = i }
+    }
+    if best < files.len() { .Some(files[best].clone()) } else { .None }
+}
+
+/// The last component without `.md` or `.canvas`.
+pub fn stem(rel: str) -> str {
+    let base = file_name(rel)
+    if is_canvas(base) { base[0..base.len() - 7].clone() } else { without_extension(base) }
+}
+
+pub fn file_name(rel: str) -> str {
+    let at = std.text.rfind(rel, "/") catch { NotFound {} => return rel.clone() }
+    rel[at + 1..rel.len()].clone()
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Where the run of digits at `i` ends, and where its leading zeros end.
+priv fn number(s: str, i: u64) -> (u64, u64) {
+    let z = i
+    while z < s.len() && s.byte(z) == '0' { z += 1 }
+    let end = z
+    while end < s.len() && is_digit(s.byte(end)) { end += 1 }
+    (z, end)
+}
+
+/// Orders names as a person does: capitals aside, and numbers by their value, so `Day 2` comes
+/// before `Day 10`.
+pub fn natural(a: str, b: str) -> std.Ordering {
+    let x = vault.scan.fold(a)
+    let y = vault.scan.fold(b)
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < x.len() && k < y.len() {
+        let c = x.byte(i)
+        let d = y.byte(k)
+        if is_digit(c) && is_digit(d) {
+            let (from, to) = number(x, i)
+            let (start, end) = number(y, k)
+            let n = to - from
+            if n != end - start { return n.cmp(end - start) }
+            for j in 0..n { if x.byte(from + j) != y.byte(start + j) { return x.byte(from + j).cmp(y.byte(start + j)) } }
+            i = to
+            k = end
+            continue
+        }
+        if c != d { return c.cmp(d) }
+        i += 1
+        k += 1
+    }
+    let left = (x.len() - i).cmp(y.len() - k)
+    // Equal by this measure still needs one fixed order.
+    if left == .Equal { a.cmp(b) } else { left }
+}
+
+/// The folder holding `rel`, empty at the vault root.
+pub fn folder(rel: str) -> str {
+    let at = std.text.rfind(rel, "/") catch { NotFound {} => return "" }
+    rel[0..at].clone()
+}
+
+/// Folders the index never enters.
+pub fn is_ignored_dir(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "$$RECYCLE.BIN"
+}
+
+/// Links the app may hand to the system browser. Everything else stays text.
+pub fn is_web_url(url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    let rest = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return false }
+    if low.len() <= rest || low.len() > 2048 { return false }
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b <= 32 || b == 127 || b == '"' || b == '<' || b == '>' || b == '\\' || b == '`' { return false }
+    }
+    low.byte(rest) != '/'
+}
+
+pub fn moved(path: str, from: str, to: str) -> str {
+    if path == from { return to.clone() }
+    if path.starts_with("$from/") { return "$to${path[from.len()..path.len()]}" }
+    path.clone()
+}
+
+/// Resolve parent segments against a vault path, never against the host filesystem.
+pub fn relative(home: str, name: str) -> Option<str> {
+    let base = home.clone()
+    let i: u64 = 0
+    while std.text.matches_at(name, i, "../") {
+        if base.is_empty() { return .None }
+        base = folder(base)
+        i += 3
+    }
+    let tail = clean(name[i..name.len()].clone())?
+    if base.is_empty() { .Some(tail) } else { .Some("$base/$tail") }
+}

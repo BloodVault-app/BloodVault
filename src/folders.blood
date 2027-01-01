@@ -1,0 +1,98 @@
+/// Plan link changes against the pre-move vault. No filesystem operations
+/// happen while resolving targets, even for links between two moved notes.
+namespace vault.folders
+
+pub struct Edit { pub path: str, pub source: str, pub text: str, pub original: str, pub count: u64 }
+
+/// The future name table lets us keep short links and aliases wherever
+/// they still resolve to the same file after moving a directory.
+pub fn projected(ix: vault.index.Index, from: str, to: str) -> vault.index.Index {
+    let notes: Vec<vault.index.Note> = []
+    for n in ix.notes {
+        let note = vault.index.Note.new(vault.path.moved(n.path, from, to), "")
+        note.aliases = n.aliases.clone()
+        notes.push(move note)
+    }
+    vault.index.build(move notes, [])
+}
+
+priv fn encoded(path: str) -> str {
+    path.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("(", "%28").replace(")", "%29")
+}
+
+/// A replacement must survive the same parser used by the reader. In
+/// particular, # and ^ begin fragments and brackets can end the link.
+priv fn wiki_safe(target: str) -> bool {
+    let link = "[[$target]]"
+    vault.scan.wikilink_end(link, 0) == link.len() && vault.scan.link_target(target) == target
+}
+
+pub fn plan(ix: vault.index.Index, files: Vec<str>, from: str, to: str) -> std.Result<Vec<Edit>, str> {
+    let next = projected(ix, from, to)
+    let pictures: Vec<str> = []
+    for file in files { pictures.push(vault.path.moved(file, from, to)) }
+    // Match disk.load's tie-breaking order when equally short paths compete.
+    pictures.sort_by { a, b => a.cmp(b) }
+    let edits: Vec<Edit> = []
+    for i in 0..ix.notes.len() {
+        let n = ix.notes[i]
+        if n.links.is_empty() && !n.text.contains("![") { continue }
+        let (text, count) = rewrite(ix, next, files, pictures, i, from, to) ?? return .Err("Cannot preserve link targets in ${n.path}")
+        if count > 0 {
+            edits.push(Edit { path: vault.path.moved(n.path, from, to), source: n.path.clone(), original: n.text.clone(), text, count })
+        }
+    }
+    .Ok(move edits)
+}
+
+pub fn rewrite(ix: vault.index.Index, next: vault.index.Index, files: Vec<str>, pictures: Vec<str>, i: u64, from: str, to: str) -> Option<(str, u64)> {
+    let n = ix.notes[i]
+
+    let path = vault.path.moved(n.path, from, to)
+    let owner = next.find_path(path) ?? vault.index.NONE
+    let out = ""
+    let kept: u64 = 0
+    let count: u64 = 0
+    let found = vault.scan.facts(n.text, true)
+    for link in found.destinations {
+        let target = ""
+        if link.picture {
+            let old = vault.path.find_picture(files, vault.path.folder(n.path), link.target) ?? continue
+            let dest = vault.path.moved(old, from, to)
+            let folder = vault.path.folder(path)
+            if vault.path.find_picture(pictures, folder, link.target) == .Some(dest.clone()) { continue }
+            if vault.path.find_picture(pictures, folder, dest) != .Some(dest.clone()) {
+                return .None
+            }
+            target = if link.markdown { encoded(dest) } else { dest.clone() }
+        } else {
+            let id = ix.resolve(link.target, i.to_u32()) ?? continue
+            let dest = vault.path.moved(ix.notes[id.to_u64()].path, from, to)
+            let intended = next.find_path(dest)
+            let previous = ix.notes[id.to_u64()].path
+            let case_change = previous != dest && std.text.lower(previous) == std.text.lower(dest)
+            if !case_change && next.resolve(link.target, owner) == intended { continue }
+            let name = if vault.path.extension_len(dest) == 9 { dest.clone() } else { vault.path.without_extension(dest) }
+            if !link.markdown && !link.target.contains("/") && from == ix.notes[id.to_u64()].path {
+                let short = vault.path.stem(dest)
+                if next.resolve(short, owner) == intended { name = short }
+            }
+            if next.resolve(name, owner) != intended {
+                return .None
+            }
+            target = if link.markdown { encoded(dest) } else { name.clone() }
+        }
+        if !link.markdown && !wiki_safe(target) {
+            return .None
+        }
+        if link.start < kept || link.end > n.text.len() { return .None }
+        out.push(n.text[kept..link.start])
+        if link.single_quoted && target.contains("'") { return .None }
+        out.push(target)
+        kept = link.end
+        count += 1
+    }
+    if count == 0 { return .Some((n.text.clone(), 0)) }
+    out.push(n.text[kept..n.text.len()])
+    .Some((move out, count))
+}

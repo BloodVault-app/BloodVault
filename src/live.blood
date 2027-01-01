@@ -1,0 +1,294 @@
+/// The editor that shows a note formatted while it is written: the block under the caret is
+/// Markdown, every other block looks as it reads.
+namespace vault.live
+
+priv const BODY_PT: f32 = 15.0
+priv const BODY_H: f32 = 25.0
+priv const MONO_PT: f32 = 13.0
+priv const MONO_H: f32 = 20.0
+
+/// One row of Markdown.
+pub struct SrcRow {
+    pub start: u64
+    pub end: u64
+    pub line: u64
+    pub y: f32
+    pub h: f32
+    pub size: f32
+    pub face: u8
+    /// Where each byte of the row begins, and where the last one ends.
+    pub xs: Vec<f32>
+    pub fenced: bool
+}
+
+pub struct Live {
+    /// The bytes of the note shown as Markdown.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// Drawn in this order: page lines `0..head`, `rows`, the page lines in `pics`, then the
+    /// page lines from `tail` on.
+    pub head: u64 = 0
+    pub tail: u64 = 0
+    pub rows: Vec<SrcRow> = []
+    pub pics: Vec<u64> = []
+    /// What to add to the height of a page line that comes after the rows.
+    pub dy: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Rows to move the caret through: the grid outside the Markdown, what is drawn inside it.
+    pub nav: Vec<vault.edit.Row> = []
+    /// Offset where each source line starts.
+    pub starts: Vec<u64> = []
+    /// First source line of each block, in order.
+    pub blocks: Vec<u64> = []
+}
+
+priv fn line_of(starts: Vec<u64>, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = starts.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn end_of(text: str, starts: Vec<u64>, line: u64) -> u64 {
+    if line + 1 < starts.len() { starts[line + 1] - 1 } else { text.len() }
+}
+
+priv fn blank(text: str, starts: Vec<u64>, line: u64) -> bool {
+    for i in starts[line]..end_of(text, starts, line) { if text.byte(i) > 32 { return false } }
+    true
+}
+
+priv fn fenced_at(fenced: Vec<bool>, line: u64) -> bool { line < fenced.len() && fenced[line] }
+
+/// The line a block starts on, given any offset the page reports for it: fenced code starts at
+/// its fence. `body` is where the frontmatter ends.
+priv fn block_line(starts: Vec<u64>, fenced: Vec<bool>, body: u64, src: u64) -> u64 {
+    if src < body { return 0 }
+    let line = line_of(starts, src)
+    if fenced_at(fenced, line) {
+        let first = line_of(starts, body)
+        while line > first && fenced_at(fenced, line - 1) { line -= 1 }
+    }
+    line
+}
+
+/// The lines `from..to` of the block `line` is in. A blank line between blocks stands alone.
+priv fn span_of(text: str, l: Live, fenced: Vec<bool>, line: u64) -> (u64, u64) {
+    let n = l.blocks.len()
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi { let mid = (lo + hi) / 2; if l.blocks[mid] <= line { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 { return (line, line + 1) }
+    let first = l.blocks[lo - 1]
+    let end = if lo < n { l.blocks[lo] } else { l.starts.len() }
+    while end > first + 1 && !fenced_at(fenced, end - 1) && blank(text, l.starts, end - 1) { end -= 1 }
+    if line < end { (first, end) } else { (line, line + 1) }
+}
+
+priv fn heading_level(text: str, from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && i - from < 6 && text.byte(i) == '#' { i += 1 }
+    if i > from && i < to && text.byte(i) == ' ' { i - from } else { 0 }
+}
+
+/// Adds the rows of source line `line`, wrapped to `width`, from height `y`. Returns where
+/// they end.
+priv fn set_line(text: str, starts: Vec<u64>, line: u64, fenced: bool, width: f32, y: f32, mut out: Vec<SrcRow>, mut fonts: vault.page.Fonts) -> f32 needs { vault.page.Metrics } {
+    let from = starts[line]
+    let to = end_of(text, starts, line)
+    let size = BODY_PT
+    let h = BODY_H
+    let face = vault.page.BODY
+    if fenced || (from < to && text.byte(from) == '|') {
+        size = MONO_PT
+        h = MONO_H
+        face = vault.page.MONO
+    } else {
+        let level = heading_level(text, from, to)
+        if level > 0 {
+            let big = vault.page.heading_size(level)
+            size = big.0
+            h = big.1
+            face = vault.page.SEMIBOLD
+        }
+    }
+    let body: str = text[from..to].clone()
+    let xs = fonts.stops(body, vault.page.Look { face, size }, 0.0)
+    let n = body.len()
+    let i: u64 = 0
+    let top = y
+    loop {
+        let k = i
+        let space: u64 = i
+        while k < n {
+            let next = k + std.text.decode_char(body, k).len
+            if xs[next] - xs[i] > width && k > i { break }
+            if body.byte(k) == ' ' { space = next }
+            k = next
+        }
+        let cut = if k < n && space > i { space } else { k }
+        let own: Vec<f32> = []
+        for j in i..cut + 1 { own.push(xs[j] - xs[i]) }
+        out.push(SrcRow { start: from + i, end: from + cut, line, y: top, h, size, face, xs: move own, fenced })
+        top += h
+        if cut >= n { break }
+        i = cut
+    }
+    top
+}
+
+/// Lays out `text` with the lines from offset `a` to offset `z` as Markdown.
+pub fn layout(text: str, page: vault.page.Page, grid: Vec<vault.edit.Row>, fenced: Vec<bool>, a: u64, z: u64, width: f32, mut fonts: vault.page.Fonts) -> Live needs { vault.page.Metrics } {
+    let l = Live {}
+    l.starts.push(0)
+    for i in 0..text.len() { if text.byte(i) == '\n' { l.starts.push(i + 1) } }
+    let body = vault.scan.body_start(text)
+    for line in page.lines {
+        if line.kind == .Gap { continue }
+        let first = block_line(l.starts, fenced, body, line.src)
+        if l.blocks.is_empty() || first > l.blocks[l.blocks.len() - 1] { l.blocks.push(first) }
+    }
+    let la = span_of(text, l, fenced, line_of(l.starts, a)).0
+    let lz = span_of(text, l, fenced, line_of(l.starts, z)).1
+    l.from = l.starts[la]
+    l.to = end_of(text, l.starts, lz - 1)
+    let n = page.lines.len()
+    let head: u64 = 0
+    while head < n {
+        let first = block_line(l.starts, fenced, body, page.lines[head].src)
+        if !(first < la || (first == la && page.lines[head].kind == .Gap)) { break }
+        head += 1
+    }
+    let tail = head
+    while tail < n && block_line(l.starts, fenced, body, page.lines[tail].src) < lz { tail += 1 }
+    l.head = head
+    l.tail = tail
+    let y: f32 = if head > 0 { page.lines[head - 1].y + page.lines[head - 1].h } else { 0.0 }
+    for line in la..lz { y = set_line(text, l.starts, line, fenced_at(fenced, line), width, y, mut l.rows, mut fonts) }
+    // A picture stays in view while the line that names it is written.
+    for k in head..tail {
+        if page.lines[k].kind is .Pic { slot: _, w: _ } { l.pics.push(k); y += page.lines[k].h }
+    }
+    if tail < n {
+        l.dy = y - page.lines[tail].y
+        l.h = page.h + l.dy
+    } else { l.h = y }
+    for r in grid { if r.line < la { l.nav.push(r) } }
+    for r in l.rows { l.nav.push(vault.edit.Row { start: r.start, end: r.end, line: r.line }) }
+    for r in grid { if r.line >= lz { l.nav.push(r) } }
+    l
+}
+
+/// The row of Markdown holding offset `at`.
+pub fn Live.row_at(l: Live, at: u64) -> Option<u64> {
+    if at < l.from || at > l.to { return .None }
+    let found: Option<u64> = .None
+    for i in 0..l.rows.len() { if l.rows[i].start <= at { found = .Some(i) } }
+    found
+}
+
+/// Where offset `at` shows in the Markdown: its left edge and the top and height of its row.
+pub fn Live.point(l: Live, at: u64) -> Option<(f32, f32, f32)> {
+    let k = l.row_at(at) ?? return .None
+    let col = std.num.min(at - l.rows[k].start, l.rows[k].xs.len() - 1)
+    .Some((l.rows[k].xs[col], l.rows[k].y, l.rows[k].h))
+}
+
+/// The height showing offset `at`, wherever it is.
+pub fn Live.y_of(l: Live, page: vault.page.Page, at: u64) -> f32 {
+    if l.point(at) is .Some((_x, y, _h)) { return y }
+    if at < l.from { page.y_of(at) } else { page.y_of(at) + l.dy }
+}
+
+/// The next place `c` is written from `from` on, not counting where a link only points.
+priv fn next_at(text: str, from: u64, limit: u64, c: u8) -> u64 {
+    let i = from
+    while i < limit {
+        if text.byte(i) == '[' && i + 1 < limit && text.byte(i + 1) == '[' {
+            let close = std.bytes.find(text, i, limit, "]]")
+            let bar = std.bytes.find_byte(text, i, close, '|')
+            if bar < close { i = bar + 1; continue }
+        }
+        if c != ']' && text.byte(i) == ']' && i + 1 < limit && text.byte(i + 1) == '('
+            && vault.scan.destination(text, i + 2, limit) is .Some((_, _, after)) {
+            i = after
+            continue
+        }
+        if text.byte(i) == c { return i }
+        i += 1
+    }
+    limit
+}
+
+/// The source offset of the letter shown at offset `po` of the page: the letters before it in
+/// its block are looked for one after another in the source.
+priv fn source_of(text: str, l: Live, page: vault.page.Page, fenced: Vec<bool>, po: u64) -> u64 {
+    let body = vault.scan.body_start(text)
+    let hit: u64 = 0
+    for k in 0..page.lines.len() {
+        if page.lines[k].at > po { break }
+        if !page.lines[k].segs.is_empty() { hit = k }
+    }
+    let first = block_line(l.starts, fenced, body, page.lines[hit].src)
+    let top = hit
+    while top > 0 && page.lines[top - 1].kind != .Gap && block_line(l.starts, fenced, body, page.lines[top - 1].src) == first { top -= 1 }
+    let limit = end_of(text, l.starts, span_of(text, l, fenced, first).1 - 1)
+    if text.contains("%%") {
+        // The reader blanks comments byte for byte, preserving the original offsets.
+        let (visible, _) = vault.reading.visible(text)
+        return match_source(visible, page, l.starts[first], limit, top, po)
+    }
+    match_source(text, page, l.starts[first], limit, top, po)
+}
+
+priv fn match_source(text: str, page: vault.page.Page, start: u64, limit: u64, top: u64, po: u64) -> u64 {
+    let s = start
+    for i in page.lines[top].at..po {
+        let c = page.text.byte(i)
+        if c <= 32 { continue }
+        let at = next_at(text, s, limit, c)
+        if at < limit { s = at + 1 }
+    }
+    if po < page.text.len() && page.text.byte(po) > 32 {
+        let at = next_at(text, s, limit, page.text.byte(po))
+        if at < limit { return at }
+    }
+    s
+}
+
+/// What is under a point: a source offset and, when it is formatted text, its offset in the
+/// page. `x` counts from the left edge of the column.
+pub fn hit(text: str, l: Live, page: vault.page.Page, fenced: Vec<bool>, x: f32, y: f32) -> (u64, Option<u64>) {
+    let n = l.rows.len()
+    if n > 0 && y >= l.rows[0].y && y < l.rows[n - 1].y + l.rows[n - 1].h {
+        let k: u64 = 0
+        while k + 1 < n && l.rows[k + 1].y <= y { k += 1 }
+        let start = l.rows[k].start
+        let len = l.rows[k].end - start
+        let i: u64 = 0
+        while i < len {
+            let next = i + std.text.decode_char(text, start + i).len
+            if x < (l.rows[k].xs[i] + l.rows[k].xs[next]) / 2.0 { break }
+            i = next
+        }
+        // The end of a wrapped row is the start of the next one.
+        if i == len && len > 0 && k + 1 < n && l.rows[k + 1].line == l.rows[k].line { i -= 1 }
+        return (start + i, .None)
+    }
+    if y >= l.h { return (text.len(), .None) }
+    if page.lines.is_empty() { return (l.to, .None) }
+    let below = n > 0 && y >= l.rows[n - 1].y + l.rows[n - 1].h
+    if below && l.tail < page.lines.len() && y < page.lines[l.tail].y + l.dy { return (l.to, .None) }
+    let py = if below { y - l.dy } else { y }
+    let k = page.line_at(std.num.max(py, 0.0))
+    if page.lines[k].kind == .Gap {
+        // The space between two blocks is the blank line between them.
+        let line = block_line(l.starts, fenced, vault.scan.body_start(text), page.lines[k].src)
+        if line > 0 && blank(text, l.starts, line - 1) { return (l.starts[line - 1], .None) }
+    }
+    let po = vault.select.offset_at(page, x, py)
+    (source_of(text, l, page, fenced, po), .Some(po))
+}

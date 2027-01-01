@@ -1,0 +1,32 @@
+[
+  {
+    "version": "bloodvault 0.6.0",
+    "warp": false,
+    "core_pct": 91.2,
+    "busiest_threads_pct": [
+      91.0123449489744,
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "version": "bloodvault 0.7.0",
+    "warp": false,
+    "core_pct": 35.6,
+    "busiest_threads_pct": [
+      36.23589859870633,
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "version": "bloodvault 0.7.0",
+    "warp": true,
+    "core_pct": 0.0,
+    "busiest_threads_pct": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+]

@@ -1,0 +1,1 @@
+Install BloodVault - Native Windows app for Markdown notes, written in Blood. Opens Obsidian vaults as they are, with backlinks, tags and fast search.

@@ -1,0 +1,59 @@
+/// Previous versions live in the user configuration folder, outside the vault.
+namespace vault.history
+
+priv const INTERVAL: u64 = 300_000_000_000
+priv const WEEK: u64 = 7 * 24 * 12
+
+priv fn folder(root: str) -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.config_dir()?
+    if home.is_empty() || root.is_empty() { return .None }
+    .Some(std.path.join(home, "BloodVault/recovery/${std.hash.xxh64(root, 0)}"))
+}
+
+priv fn prefix(path: str) -> str { "${std.hash.xxh64(path, 0)}-" }
+
+pub fn slot() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns.to_u64() / INTERVAL
+}
+
+/// Retain the first pre-edit version in each five-minute interval.
+pub fn keep(root: str, path: str, data: [u8], at: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let dir = folder(root) ?? return false
+    let file = std.path.join(dir, "${prefix(path)}$at.md")
+    try {
+        if std.sys.Fs.exists(file)? { return true }
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(file, data)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn list(root: str, path: str, now: u64) -> Vec<u64> needs { std.sys.Fs, std.sys.Env } {
+    let dir = folder(root) ?? return []
+    let files = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let key = prefix(path)
+    let out: Vec<u64> = []
+    for f in files {
+        if !(f.kind is .File) || !f.name.ends_with(".md") { continue }
+        let dash = f.name.find("-") ?? continue
+        if dash + 4 >= f.name.len() || (std.num.parse_u64(f.name[0..dash]) ?? 0) == 0 { continue }
+        let at = std.num.parse_u64(f.name[dash + 1..f.name.len() - 3]) ?? continue
+        if now > at && now - at >= WEEK {
+            try { std.sys.Fs.remove(std.path.join(dir, f.name))? } catch { std.sys.IoError { .. } => continue }
+        } else if f.name.starts_with(key) && at <= now { out.push(at) }
+    }
+    out.sort_by { a, b => b.cmp(a) }
+    out
+}
+
+pub fn label(at: u64) -> str needs { std.sys.Clock } {
+    let date = std.time.local(std.time.Timestamp { ns: (at * INTERVAL).to_i64() }) catch { std.sys.IoError { .. } => return "$at" }
+    vault.daily.stamp("YYYY-MM-DD HH:mm", date) ?? "$at"
+}
+
+pub fn read(root: str, path: str, at: u64) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let file = std.path.join(folder(root)?, "${prefix(path)}$at.md")
+    let data = std.sys.Fs.read_regular_bounded(file, vault.index.MAX_NOTE_BYTES) catch { std.sys.IoError { .. } => return .None }
+    let d = vault.disk.decode(data.view_of())
+    if d.read_only { .None } else { .Some(d.text) }
+}

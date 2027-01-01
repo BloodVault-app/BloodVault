@@ -1,0 +1,141 @@
+/// Every task box of the vault in one list.
+namespace vault.tasks
+
+pub struct Item {
+    /// Line of the note, from 0.
+    pub line: u32
+    pub done: bool
+    /// What follows the box, as written.
+    pub text: str
+    /// Offset of the `[`.
+    pub at: u64
+}
+
+priv fn item(text: str, from: u64, to: u64, line: u32, strict: bool) -> Option<Item> {
+    let i = from
+    while i < to && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '>') { i += 1 }
+    if i >= to { return .None }
+    let c = text.byte(i)
+    if c == '-' || c == '*' || c == '+' { i += 1 }
+    else {
+        let digits = i
+        while i < to && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+        if i == digits || i >= to || (text.byte(i) != '.' && text.byte(i) != ')') { return .None }
+        i += 1
+    }
+    if i >= to || text.byte(i) != ' ' { return .None }
+    while i < to && text.byte(i) == ' ' { i += 1 }
+    if i + 2 >= to || text.byte(i) != '[' || text.byte(i + 2) != ']' { return .None }
+    let state = text.byte(i + 1)
+    if !strict && state != ' ' && state != 'x' && state != 'X' { return .None }
+    if i + 3 < to && text.byte(i + 3) != ' ' && text.byte(i + 3) != '\r' { return .None }
+    let rest: str = text[i + 3..to].clone()
+    .Some(Item { line, done: state != ' ', text: rest.trim(), at: i })
+}
+
+/// The tasks of one note, code blocks and frontmatter left out.
+pub fn of(text: str) -> Vec<Item> { scan(text, false) ?? [] }
+
+/// In a query a custom status cannot simply disappear, or be overwritten with an x.
+pub fn scan(text: str, strict: bool) -> Option<Vec<Item>> {
+    let out: Vec<Item> = []
+    if !text.contains("[") { return .Some(out) }
+    let fenced = vault.app.fences(text)
+    let n = text.len()
+    let at: u64 = 0
+    let line: u32 = 0
+    loop {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        if !(line.to_u64() < fenced.len() && fenced[line.to_u64()]) {
+            if item(text, at, end, line, strict) is .Some(it) {
+                let state = text.byte(it.at + 1)
+                if strict && (it.text.is_empty() || (state != ' ' && state != 'x' && state != 'X')) { return .None }
+                if !it.text.is_empty() { out.push(move it) }
+            }
+        }
+        if end >= n { break }
+        at = end + 1
+        line += 1
+    }
+    .Some(out)
+}
+
+/// The `[` of the task on `line`, if that line still says `expect`.
+pub fn box_at(text: str, line: u32, expect: str) -> Option<u64> {
+    for it in of(text) { if it.line == line && it.text == expect { return .Some(it.at) } }
+    .None
+}
+
+/// A task as a line of the list: links by their label, no emphasis marks.
+pub fn shown(text: str) -> str {
+    let out = ""
+    let n = text.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) == '[' && i + 1 < n && text.byte(i + 1) == '[' {
+            let end = vault.scan.wikilink_end(text, i)
+            if end > 0 {
+                out.push(text[from..i])
+                out.push(vault.scan.link_label(text[i + 2..end - 2].clone()))
+                i = end
+                from = end
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(text[from..n])
+    out.replace("**", "").replace("`", "")
+}
+
+/// A line of the list: the name of a note, or one of its tasks.
+pub struct Row {
+    pub path: str
+    pub head: bool
+    pub line: u32 = 0
+    pub done: bool = false
+    /// A task as written; empty for a note.
+    pub text: str = ""
+    /// Tasks still open in the note, on its own row.
+    pub left: u64 = 0
+}
+
+pub struct Board {
+    pub rows: Vec<Row> = []
+    pub y: f32 = 0.0
+    /// Ticked tasks are listed too.
+    pub all: bool = false
+    /// The index this was read from, 0 before it has been.
+    pub rev: u64 = 0
+    pub open: u64 = 0
+    pub done: u64 = 0
+    /// Ticked while the list was up: they stay until it is closed, so a slip can be undone.
+    pub kept: Vec<(str, u32)> = []
+}
+
+priv fn Board.holds(b: Board, path: str, line: u32) -> bool {
+    for k in b.kept { if k.1 == line && k.0 == path { return true } }
+    false
+}
+
+/// Reads the list again from the notes.
+pub fn Board.read(mut b: Board, ix: vault.index.Index) {
+    b.rows.clear()
+    b.open = 0
+    b.done = 0
+    for note in ix.notes {
+        let items = of(note.text)
+        if items.is_empty() { continue }
+        let left: u64 = 0
+        let listed: Vec<Row> = []
+        for it in items {
+            if it.done { b.done += 1 } else { b.open += 1; left += 1 }
+            if it.done && !b.all && !b.holds(note.path, it.line) { continue }
+            listed.push(Row { path: note.path.clone(), head: false, line: it.line, done: it.done, text: it.text.clone() })
+        }
+        if listed.is_empty() { continue }
+        b.rows.push(Row { path: note.path.clone(), head: true, left })
+        for r in move listed { b.rows.push(move r) }
+    }
+}

@@ -1,0 +1,278 @@
+/// The two charts Mermaid writes that Obsidian draws, `pie` and `xychart-beta`, turned into the
+/// same boxes, lines and words as a flowchart. Anything else stays on screen as code.
+namespace vault.chart
+
+priv const PT: f32 = 12.5
+priv const TITLE_PT: f32 = 14.0
+priv const MAX_POINTS: u64 = 60
+priv const PLOT_H: f32 = 220.0
+priv const WIDEST: f32 = 640.0
+priv const TURN: f32 = 6.2831855
+
+priv struct Series { bar: bool, values: Vec<f32> = [] }
+
+priv struct Data {
+    pie: bool = false
+    title: str = ""
+    names: Vec<str> = []
+    series: Vec<Series> = []
+    y_name: str = ""
+    low: Option<f32> = .None
+    high: Option<f32> = .None
+}
+
+priv fn unquote(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && t.byte(0) == '"' && t.byte(t.len() - 1) == '"' { t[1..t.len() - 1].clone() } else { t.clone() }
+}
+
+priv fn number(s: str) -> Option<f32> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    let sign: f32 = if t.byte(0) == '-' { -1.0 } else { 1.0 }
+    let i: u64 = if t.byte(0) == '-' || t.byte(0) == '+' { 1 } else { 0 }
+    if i >= t.len() { return .None }
+    let whole: f32 = 0.0
+    let scale: f32 = 0.0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == '.' && scale == 0.0 { scale = 1.0 }
+        else if c >= '0' && c <= '9' {
+            whole = whole * 10.0 + (c - '0').to_f32()
+            scale *= 10.0
+        } else { return .None }
+        i += 1
+    }
+    if !(whole < 1.0e15) { return .None }
+    .Some(sign * if scale > 0.0 { whole / scale } else { whole })
+}
+
+/// What is between `[` and `]`, split at the commas outside quotes.
+priv fn list(s: str) -> Option<Vec<str>> {
+    let open = std.bytes.find_byte(s, 0, s.len(), '[')
+    if open >= s.len() || !s.ends_with("]") { return .None }
+    let out: Vec<str> = []
+    let from = open + 1
+    let quoted = false
+    for i in open + 1..s.len() {
+        let c = s.byte(i)
+        if c == '"' { quoted = !quoted }
+        if (c == ',' && !quoted) || i + 1 == s.len() {
+            out.push(unquote(s[from..i]))
+            from = i + 1
+        }
+    }
+    .Some(move out)
+}
+
+/// The quoted name a line starts with, and what follows it.
+priv fn named(s: str) -> (str, str) {
+    if s.len() >= 2 && s.byte(0) == '"' {
+        let end = std.bytes.find_byte(s, 1, s.len(), '"')
+        if end < s.len() { return (s[1..end].clone(), s[end + 1..s.len()].trim().clone()) }
+    }
+    ("", s.clone())
+}
+
+priv fn read(src: str) -> Option<Data> {
+    let d = Data {}
+    let kind = false
+    for raw in src.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("%%") { continue }
+        if !kind {
+            if line == "xychart-beta" || line == "xychart" { kind = true; continue }
+            if line == "pie" || line.starts_with("pie ") {
+                kind = true
+                d.pie = true
+                let rest = line[3..line.len()].trim()
+                let after: str = if rest.starts_with("showData") { rest[8..rest.len()].trim().clone() } else { rest.clone() }
+                if after.starts_with("title ") { d.title = unquote(after[6..after.len()]) }
+                continue
+            }
+            return .None
+        }
+        if line == "showData" { continue }
+        if line.starts_with("title ") { d.title = unquote(line[6..line.len()]); continue }
+        if d.pie {
+            let (name, rest) = named(line)
+            if name.is_empty() || !rest.starts_with(":") { return .None }
+            let v = number(rest[1..rest.len()])?
+            if v < 0.0 || d.names.len() >= MAX_POINTS { return .None }
+            d.names.push(move name)
+            if d.series.is_empty() { d.series.push(Series { bar: true }) }
+            d.series[0].values.push(v)
+        } else if line.starts_with("x-axis") {
+            let got = list(line)?
+            d.names = move got
+        } else if line.starts_with("y-axis") {
+            let (name, rest) = named(line[6..line.len()].trim())
+            d.y_name = move name
+            let arrow = std.bytes.find(rest, 0, rest.len(), "-->")
+            if arrow < rest.len() {
+                d.low = number(rest[0..arrow])
+                d.high = number(rest[arrow + 3..rest.len()])
+            } else if !rest.is_empty() && d.y_name.is_empty() { d.y_name = rest.clone() }
+        } else if line.starts_with("bar") || line.starts_with("line") {
+            let texts = list(line)?
+            if texts.len() > MAX_POINTS || d.series.len() >= 5 { return .None }
+            let s = Series { bar: line.starts_with("bar") }
+            for t in texts { s.values.push(number(t)?) }
+            d.series.push(move s)
+        } else { return .None }
+    }
+    if !kind || d.series.is_empty() { return .None }
+    .Some(move d)
+}
+
+priv fn series_ink(i: u64) -> vault.flow.Ink {
+    let k = i % 5
+    if k == 0 { .S0 } else if k == 1 { .S1 } else if k == 2 { .S2 } else if k == 3 { .S3 } else { .S4 }
+}
+
+/// A number as it is written by hand: no decimals when it has none.
+priv fn shown(v: f32) -> str {
+    let tenths = (if v < 0.0 { -v } else { v } * 10.0 + 0.5).to_u64()
+    let sign: str = if v < 0.0 && tenths > 0 { "-" } else { "" }
+    if tenths % 10 == 0 { "$sign${tenths / 10}" } else { "$sign${tenths / 10}.${tenths % 10}" }
+}
+
+priv fn say(mut d: vault.flow.Drawing, text: str, x: f32, y: f32, ink: vault.flow.Ink, size: f32 = PT, face: u8 = 0) -> f32 needs { vault.page.Metrics } {
+    let w = vault.page.Metrics.width(text, face, size)
+    d.words.push(vault.flow.Word { x, y, w, text: text.clone(), ink, size, face })
+    w
+}
+
+priv fn centred(mut d: vault.flow.Drawing, text: str, mid: f32, y: f32, ink: vault.flow.Ink, size: f32 = PT, face: u8 = 0) needs { vault.page.Metrics } {
+    let w = vault.page.Metrics.width(text, face, size)
+    let _ = say(mut d, text, mid - w / 2.0, y, ink, size, face)
+}
+
+priv fn pie(data: Data, width: f32) -> Option<vault.flow.Drawing> needs { vault.page.Metrics } {
+    let values = data.series[0].values.clone()
+    let total: f32 = 0.0
+    for v in values { total += v }
+    if !(total > 0.0) { return .None }
+    let d = vault.flow.Drawing { size: PT }
+    let top: f32 = if data.title.is_empty() { 8.0 } else { 34.0 }
+    let r = std.num.max(std.num.min(width * 0.22, 100.0), 50.0)
+    let cx = r + 8.0
+    let cy = top + r
+    let start: f32 = -TURN / 4.0
+    for i in 0..values.len() {
+        let sweep = values[i] / total * TURN
+        let steps = (sweep / 0.06).to_u64() + 1
+        for k in 0..steps {
+            let a = start + sweep * k.to_f32() / steps.to_f32()
+            // A hair past the next one, so no seam shows between them.
+            let b = start + sweep * (k + 1).to_f32() / steps.to_f32() + (if k + 1 < steps { 0.012 } else { 0.004 })
+            d.tris.push(vault.flow.Tri { ax: cx, ay: cy, bx: cx + r * std.f32.cos(a), by: cy + r * std.f32.sin(a), cx: cx + r * std.f32.cos(b), cy: cy + r * std.f32.sin(b), ink: series_ink(i) })
+        }
+        start += sweep
+    }
+    // A hundred slivers meeting at the centre leave a smudge there. A few wide wedges go over it.
+    start = -TURN / 4.0
+    for i in 0..values.len() {
+        let sweep = values[i] / total * TURN
+        let wide = (sweep / 1.2).to_u64() + 1
+        for k in 0..wide {
+            let a = start + sweep * k.to_f32() / wide.to_f32()
+            let b = start + sweep * (k + 1).to_f32() / wide.to_f32() + 0.008
+            let m = r * 0.6
+            d.tris.push(vault.flow.Tri { ax: cx, ay: cy, bx: cx + m * std.f32.cos(a), by: cy + m * std.f32.sin(a), cx: cx + m * std.f32.cos(b), cy: cy + m * std.f32.sin(b), ink: series_ink(i) })
+        }
+        start += sweep
+    }
+    let lx = cx + r + 36.0
+    let widest: f32 = 0.0
+    for i in 0..values.len() {
+        let y = top + 4.0 + i.to_f32() * 22.0
+        d.rects.push(vault.flow.Rect { x: lx, y: y + 3.0, w: 11.0, h: 11.0, radius: 3.0, ink: series_ink(i) })
+        let share = shown(values[i] / total * 100.0)
+        let w = say(mut d, "${data.names[i]}  $share%", lx + 20.0, y, .Text)
+        widest = std.num.max(widest, w)
+    }
+    d.w = std.num.max(lx + 20.0 + widest, cx + r + 8.0)
+    d.h = std.num.max(cy + r + 8.0, top + 8.0 + values.len().to_f32() * 22.0)
+    if !data.title.is_empty() { let _ = say(mut d, data.title, 8.0, 6.0, .Text, TITLE_PT, 2) }
+    .Some(move d)
+}
+
+priv fn xy(data: Data, width: f32) -> Option<vault.flow.Drawing> needs { vault.page.Metrics } {
+    let count: u64 = data.names.len()
+    for s in data.series { count = std.num.max(count, s.values.len()) }
+    if count == 0 { return .None }
+    let low: f32 = data.low ?? 0.0
+    let high: f32 = data.high ?? low
+    if data.high is .None {
+        for s in data.series { for v in s.values { high = std.num.max(high, v) } }
+    }
+    if data.low is .None {
+        for s in data.series { for v in s.values { low = std.num.min(low, v) } }
+    }
+    if !(high > low) { high = low + 1.0 }
+    let d = vault.flow.Drawing { size: PT }
+    let top: f32 = if data.title.is_empty() { 14.0 } else { 40.0 }
+    let left: f32 = 56.0
+    let w = std.num.max(std.num.min(width, WIDEST), left + 120.0)
+    let right = w - 8.0
+    let bottom = top + PLOT_H
+    for k in 0..6 {
+        let part = k.to_f32() / 5.0
+        let y = bottom - part * PLOT_H
+        d.strokes.push(vault.flow.Stroke { x0: left, y0: y, x1: right, y1: y, width: 1.0, ink: .Border })
+        let text = shown(low + part * (high - low))
+        let tw = vault.page.Metrics.width(text, 0, PT - 1.0)
+        let _ = say(mut d, text, left - 8.0 - tw, y - 9.0, .Note, PT - 1.0)
+    }
+    let slot = (right - left) / count.to_f32()
+    let base = bottom
+    let scale = PLOT_H / (high - low)
+    let bars: u64 = 0
+    for s in data.series { if s.bar { bars += 1 } }
+    let nth: u64 = 0
+    for i in 0..data.series.len() {
+        if data.series[i].bar {
+            let each = std.num.max(slot * 0.7 / bars.to_f32(), 2.0)
+            for k in 0..data.series[i].values.len() {
+                let y = base - std.num.max(std.num.min((data.series[i].values[k] - low) * scale, PLOT_H), 0.0)
+                let x = left + slot * k.to_f32() + slot * 0.15 + each * nth.to_f32()
+                d.rects.push(vault.flow.Rect { x, y, w: std.num.max(each - 2.0, 1.0), h: std.num.max(bottom - y, 1.0), radius: 3.0, ink: series_ink(i) })
+            }
+            nth += 1
+        } else {
+            let px: f32 = 0.0
+            let py: f32 = 0.0
+            for k in 0..data.series[i].values.len() {
+                let x = left + slot * (k.to_f32() + 0.5)
+                let y = base - std.num.max(std.num.min((data.series[i].values[k] - low) * scale, PLOT_H), 0.0)
+                if k > 0 { d.over.push(vault.flow.Stroke { x0: px, y0: py, x1: x, y1: y, width: 2.5, ink: series_ink(i) }) }
+                d.rects.push(vault.flow.Rect { x: x - 3.5, y: y - 3.5, w: 7.0, h: 7.0, radius: 3.5, ink: series_ink(i) })
+                px = x
+                py = y
+            }
+        }
+    }
+    // Names that would run into each other are thinned out.
+    let room: f32 = 1.0
+    for name in data.names { room = std.num.max(room, vault.page.Metrics.width(name, 0, PT - 1.0) + 8.0) }
+    let every = (room / slot).to_u64() + 1
+    for k in 0..data.names.len() {
+        if k % every != 0 { continue }
+        centred(mut d, data.names[k], left + slot * (k.to_f32() + 0.5), bottom + 6.0, .Note, PT - 1.0)
+    }
+    if !data.title.is_empty() { centred(mut d, data.title, w / 2.0, 6.0, .Text, TITLE_PT, 2) }
+    let h = bottom + 28.0
+    if !data.y_name.is_empty() {
+        let _ = say(mut d, data.y_name, 4.0, h, .Note, PT - 1.0)
+    }
+    d.w = w
+    d.h = if data.y_name.is_empty() { h } else { h + 20.0 }
+    .Some(move d)
+}
+
+/// The chart `src` describes, no wider than `width`.
+pub fn draw(src: str, width: f32) -> Option<vault.flow.Drawing> needs { vault.page.Metrics } {
+    let data = read(src)?
+    if data.pie { pie(data, width) } else { xy(data, width) }
+}

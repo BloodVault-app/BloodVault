@@ -1,0 +1,91 @@
+/// Picking text in the reading view: from a point to an offset of `Page.text`, and back to
+/// something worth pasting.
+namespace vault.select
+
+priv fn gap(a: f32, b: f32) -> f32 { if a > b { a - b } else { b - a } }
+
+/// The offset nearest a point, measured from the left edge of the column and the top of the page.
+pub fn offset_at(p: vault.page.Page, x: f32, y: f32) -> u64 {
+    if p.lines.is_empty() || y < p.lines[0].y { return 0 }
+    if y >= p.h { return p.text.len() }
+    let k = p.line_at(y)
+    let n = p.lines[k].segs.len()
+    if n == 0 { return p.lines[k].at }
+    let px = x - p.lines[k].x
+    let py = y - p.lines[k].y
+    let best: u64 = 0
+    let least: f32 = 1.0e9
+    for i in 0..n {
+        let left = p.lines[k].segs[i].x
+        let right = left + p.lines[k].segs[i].w
+        let middle = p.lines[k].segs[i].y + p.lines[k].segs[i].look.size * 0.65
+        // Rows of a table cell come first, then the closest run of the row.
+        let off = std.num.max(gap(py, middle) - 11.0, 0.0) * 10000.0 + std.num.max(std.num.max(left - px, px - right), 0.0)
+        if off < least { least = off; best = i }
+    }
+    let at = p.lines[k].segs[best].at
+    let len = p.lines[k].segs[best].text.len()
+    let rel = px - p.lines[k].segs[best].x
+    let i: u64 = 0
+    while i < len {
+        let next = i + std.text.decode_char(p.lines[k].segs[best].text, i).len
+        if rel < (p.lines[k].segs[best].xs[i] + p.lines[k].segs[best].xs[next]) / 2.0 { break }
+        i = next
+    }
+    at + i
+}
+
+/// The word around `at`.
+pub fn word(p: vault.page.Page, at: u64) -> (u64, u64) {
+    let b = vault.edit.Buffer.new(p.text.clone())
+    b.select_word(at)
+    b.selection()
+}
+
+/// Everything that came from the same block of the note as the line holding `at`.
+pub fn block(p: vault.page.Page, at: u64) -> (u64, u64) {
+    let hit: u64 = 0
+    for k in 0..p.lines.len() {
+        if p.lines[k].at > at { break }
+        if !p.lines[k].segs.is_empty() { hit = k }
+    }
+    if p.lines.is_empty() { return (0, 0) }
+    let src = p.lines[hit].src
+    let first = hit
+    while first > 0 && p.lines[first - 1].src == src && p.lines[first - 1].kind != .Gap { first -= 1 }
+    let after = hit + 1
+    while after < p.lines.len() && p.lines[after].src == src && p.lines[after].kind != .Gap { after += 1 }
+    let from = p.lines[first].at
+    let to = if after < p.lines.len() { p.lines[after].at } else { p.text.len() }
+    while to > from && (p.text.byte(to - 1) == '\n' || p.text.byte(to - 1) == ' ') { to -= 1 }
+    (from, to)
+}
+
+/// What goes to the clipboard: the text as shown, with blank lines between blocks and the
+/// markers of the lists it came from.
+pub fn plain(p: vault.page.Page, from: u64, to: u64) -> str {
+    let out = ""
+    let apart = false
+    for k in 0..p.lines.len() {
+        if p.lines[k].kind == .Gap { if p.lines[k].h >= 8.0 { apart = true }; continue }
+        let start = p.lines[k].at
+        let end = if k + 1 < p.lines.len() { p.lines[k + 1].at } else { p.text.len() }
+        let a = std.num.max(from, start)
+        let z = std.num.min(to, end)
+        if z <= a { continue }
+        if apart && !out.is_empty() { out.push("\n") }
+        apart = false
+        if a == start {
+            match p.lines[k].mark {
+                .None => {}
+                .Bullet { x: _ } => out.push("- ")
+                .Number { x: _, text } => { out.push(text); out.push(" ") }
+                .Task { x: _, done, link: _ } => out.push(if done { "- [x] " } else { "- [ ] " })
+            }
+        }
+        out.push(p.text[a..z])
+    }
+    let n = out.len()
+    while n > 0 && (out.byte(n - 1) == '\n' || out.byte(n - 1) == ' ') { n -= 1 }
+    out[0..n].clone()
+}

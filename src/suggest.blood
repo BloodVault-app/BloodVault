@@ -1,0 +1,143 @@
+/// What `[[` offers while it is being typed.
+namespace vault.suggest
+
+pub const SHOWN: u64 = 8
+
+/// One thing that can be linked.
+pub struct Pick {
+    pub name: str
+    /// Folder it lives in, empty at the root.
+    pub folder: str
+    /// What goes between the brackets.
+    pub link: str
+}
+
+pub struct Suggest {
+    /// The note being typed in, and the caret the list was made for.
+    pub path: str
+    pub caret: u64
+    /// Offset just after the `[[`.
+    pub from: u64
+    pub items: Vec<Pick>
+    pub sel: u64 = 0
+}
+
+/// Offset just after the `[[` that the caret is still typing inside.
+pub fn open_at(text: str, caret: u64) -> Option<u64> {
+    if caret > text.len() || !text.is_char_boundary(caret) { return .None }
+    let start = vault.edit.line_bounds(text, caret).0
+    let line: str = text[start..caret].clone()
+    let at = std.text.rfind(line, "[[") catch { NotFound {} => return .None }
+    for i in at + 2..line.len() {
+        let b = line.byte(i)
+        if b == ']' || b == '[' || b == '|' || b == '#' || b == '^' { return .None }
+    }
+    .Some(start + at + 2)
+}
+
+priv struct Ranked { score: u64, len: u64, at: u64 }
+
+/// Keeps `best` sorted and no longer than [[SHOWN]].
+priv fn offer(mut best: Vec<Ranked>, score: u64, len: u64, at: u64) {
+    let k: u64 = 0
+    while k < best.len() && (best[k].score < score || (best[k].score == score && best[k].len <= len)) { k += 1 }
+    if k >= SHOWN { return }
+    best.insert(k, Ranked { score, len, at }) catch { NotFound {} => return }
+    if best.len() > SHOWN { let _ = best.pop() catch { NotFound {} => Ranked { score: 0, len: 0, at: 0 } } }
+}
+
+priv fn note_pick(ix: vault.index.Index, i: u64, from: u32) -> Pick {
+    let name: str = ix.notes[i].name.clone()
+    let path: str = ix.notes[i].path.clone()
+    // The bare name when it leads back to this note, the whole path when another would win.
+    let link: str = if ix.resolve(name, from) == .Some(i.to_u32()) { name.clone() } else { vault.path.without_extension(path) }
+    Pick { folder: vault.path.folder(path), name: move name, link: move link }
+}
+
+/// The notes `query` could mean, best first. With nothing typed, the ones seen last.
+pub fn notes(ix: vault.index.Index, query: str, recent: Vec<str>, from: u32) -> Vec<Pick> {
+    let q = vault.scan.fold(query.trim())
+    let out: Vec<Pick> = []
+    if q.is_empty() {
+        let seen: Vec<u32> = []
+        for back in 0..recent.len() {
+            if out.len() >= SHOWN { break }
+            if ix.find_path(recent[recent.len() - 1 - back]) is .Some(id) {
+                if id == from || seen.contains(id) { continue }
+                seen.push(id)
+                out.push(note_pick(ix, id.to_u64(), from))
+            }
+        }
+        for i in 0..ix.len() {
+            if out.len() >= SHOWN { break }
+            if i.to_u32() == from || seen.contains(i.to_u32()) { continue }
+            out.push(note_pick(ix, i, from))
+        }
+        return out
+    }
+    let best: Vec<Ranked> = []
+    for i in 0..ix.len() {
+        let name: str = ix.notes[i].name_fold.clone()
+        let score: u64 = if name.starts_with(q) { 0 }
+            else if name.contains(q) { 1 }
+            else if aliased(ix.notes[i].aliases, q) { 2 }
+            else if ix.notes[i].path_fold.contains(q) { 3 }
+            else { continue }
+        offer(mut best, score, name.len(), i)
+    }
+    for r in best { out.push(note_pick(ix, r.at, from)) }
+    out
+}
+
+priv fn aliased(aliases: Vec<str>, q: str) -> bool {
+    for a in aliases { if vault.scan.fold(a).starts_with(q) { return true } }
+    false
+}
+
+/// Picture files for `![[`, matched by file name.
+pub fn pictures(files: Vec<str>, query: str) -> Vec<Pick> {
+    let q = vault.scan.fold(query.trim())
+    let best: Vec<Ranked> = []
+    for i in 0..files.len() {
+        let name = vault.scan.fold(vault.path.file_name(files[i]))
+        let score: u64 = if name.starts_with(q) { 0 } else if name.contains(q) { 1 } else { continue }
+        offer(mut best, score, name.len(), i)
+    }
+    let out: Vec<Pick> = []
+    for r in best {
+        let name = vault.path.file_name(files[r.at])
+        let link = name.clone()
+        for file in files {
+            if file != files[r.at] && std.text.eq_ignore_ascii_case(vault.path.file_name(file), name) {
+                link = "/${files[r.at]}"
+                break
+            }
+        }
+        out.push(Pick { folder: vault.path.folder(files[r.at]), link: move link, name: move name })
+    }
+    out
+}
+
+/// Keep pictures first and reserve space for notes when both match.
+pub fn embeds(files: Vec<str>, query: str, move matches: Vec<Pick>) -> Vec<Pick> {
+    let images = pictures(files, query)
+    let room = SHOWN - std.num.min(matches.len(), SHOWN / 2)
+    while images.len() > room { let _ = images.pop() catch { NotFound {} => break } }
+    for note in move matches {
+        if images.len() >= SHOWN { break }
+        images.push(move note)
+    }
+    move images
+}
+
+/// Where the text to replace ends: past the rest of a name when the link is already closed.
+pub fn close_of(text: str, caret: u64) -> (u64, bool) {
+    let end = vault.edit.line_bounds(text, caret).1
+    let close = std.bytes.find(text, caret, end, "]]")
+    if close >= end { return (caret, false) }
+    for i in caret..close {
+        let b = text.byte(i)
+        if b == '[' || b == ']' || b == '|' || b == '#' { return (caret, false) }
+    }
+    (close, true)
+}

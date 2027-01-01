@@ -1,0 +1,258 @@
+/// The notes as points and the links between them, placed by forces, with the camera that looks
+/// at them. Nothing here draws.
+namespace vault.graph
+
+pub const NONE: u32 = 0xffff_ffff
+/// Distance two linked points settle at, in world units.
+priv const SPACING: f32 = 30.0
+/// The layout holds still below this.
+priv const STILL: f32 = 0.6
+/// Far points are pushed by the middle of each block of this many by this many.
+priv const COARSE: u64 = 12
+
+pub struct Graph {
+    pub x: Vec<f32> = []
+    pub y: Vec<f32> = []
+    pub edges: Vec<(u32, u32)> = []
+    pub degree: Vec<u32> = []
+    /// Longest move a point may make in a step. It cools until the layout holds still.
+    pub heat: f32 = 0.0
+    /// The world point in the middle of the pane, and screen points per world unit.
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+    pub zoom: f32 = 1.0
+    /// Follow the layout until the person moves the camera.
+    pub fit: bool = true
+    pub hover: u32 = 0xffff_ffff
+    /// The index revision the graph was built from.
+    pub rev: u64 = 0
+    /// Grows with every change that needs a new frame.
+    pub tick: u64 = 0
+    /// Where a press landed and where the camera was then.
+    pub grip: Option<(f32, f32, f32, f32)> = .None
+    priv dragged: bool = false
+}
+
+pub fn Graph.build(ix: vault.index.Index, rev: u64) -> Graph {
+    let n = ix.len()
+    let g = Graph { rev, heat: SPACING * 4.0 }
+    // A sunflower spiral: even, the same every time, and notes of one folder start side by side.
+    for i in 0..n {
+        let r = SPACING * 0.7 * std.f32.sqrt(i.to_f32() + 0.5)
+        let a = i.to_f32() * 2.3999632
+        g.x.push(r * std.f32.cos(a))
+        g.y.push(r * std.f32.sin(a))
+        g.degree.push(0)
+    }
+    let seen: std.Set<u64> = std.Set.new()
+    for i in 0..n {
+        for to in ix.notes[i].to {
+            let j = to.to_u64()
+            if to == NONE || j == i || j >= n { continue }
+            let a = std.num.min(i, j)
+            let b = std.num.max(i, j)
+            if !seen.insert(a * n + b) { continue }
+            g.edges.push((a.to_u32(), b.to_u32()))
+            g.degree[a] = g.degree[a] + 1
+            g.degree[b] = g.degree[b] + 1
+        }
+    }
+    g
+}
+
+pub fn Graph.len(g: Graph) -> u64 { g.x.len() }
+
+pub fn Graph.settled(g: Graph) -> bool { g.heat < STILL || g.x.len() < 2 }
+
+priv fn filled(n: u64, value: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _ in 0..n { out.push(value) }
+    out
+}
+
+/// One round of forces: every point pushes the others away, links pull their ends together and
+/// everything leans to the middle. Points nearby push one by one, far ones by the block.
+pub fn Graph.step(mut g: Graph) {
+    if g.settled() { return }
+    let n = g.x.len()
+    let k = SPACING
+    let (left, top, right, bottom) = g.bounds()
+    let cell = std.num.max(k * 2.0, std.num.max(right - left, bottom - top) / 200.0)
+    // The grid moves a little each step, or its cell borders would print themselves on the layout.
+    let slide = (g.tick % 8).to_f32() / 8.0 * cell
+    left -= slide
+    top -= slide
+    let cols = ((right - left) / cell).to_u64() + 1
+    let rows = ((bottom - top) / cell).to_u64() + 1
+    let head: Vec<u32> = []
+    for _ in 0..cols * rows { head.push(NONE) }
+    let next: Vec<u32> = []
+    let wide = std.num.max((right - left) / COARSE.to_f32(), 1.0)
+    let tall = std.num.max((bottom - top) / COARSE.to_f32(), 1.0)
+    let blocks = COARSE * COARSE
+    let count = filled(blocks, 0.0)
+    let mx = filled(blocks, 0.0)
+    let my = filled(blocks, 0.0)
+    let at: Vec<u64> = []
+    let block: Vec<u64> = []
+    for i in 0..n {
+        let c = std.num.min(((g.x[i] - left) / cell).to_u64(), cols - 1)
+        let r = std.num.min(((g.y[i] - top) / cell).to_u64(), rows - 1)
+        at.push(r * cols + c)
+        next.push(head[r * cols + c])
+        head[r * cols + c] = i.to_u32()
+        let bc = std.num.min(((g.x[i] - left) / wide).to_u64(), COARSE - 1)
+        let br = std.num.min(((g.y[i] - top) / tall).to_u64(), COARSE - 1)
+        let b = br * COARSE + bc
+        block.push(b)
+        count[b] = count[b] + 1.0
+        mx[b] = mx[b] + g.x[i]
+        my[b] = my[b] + g.y[i]
+    }
+    for b in 0..blocks {
+        if count[b] > 0.0 { mx[b] = mx[b] / count[b]; my[b] = my[b] / count[b] }
+    }
+    let fx = filled(n, 0.0)
+    let fy = filled(n, 0.0)
+    for i in 0..n {
+        let px = g.x[i]
+        let py = g.y[i]
+        let sx: f32 = 0.0
+        let sy: f32 = 0.0
+        let c = at[i] % cols
+        let r = at[i] / cols
+        for row in (if r > 0 { r - 1 } else { 0 })..std.num.min(r + 2, rows) {
+            for col in (if c > 0 { c - 1 } else { 0 })..std.num.min(c + 2, cols) {
+                let j = head[row * cols + col]
+                while j != NONE {
+                    let o = j.to_u64()
+                    if o != i {
+                        let dx = px - g.x[o]
+                        let dy = py - g.y[o]
+                        let d2 = std.num.max(dx * dx + dy * dy, 1.0)
+                        sx += dx * k * k / d2
+                        sy += dy * k * k / d2
+                    }
+                    j = next[o]
+                }
+            }
+        }
+        for b in 0..blocks {
+            if count[b] == 0.0 || b == block[i] { continue }
+            let dx = px - mx[b]
+            let dy = py - my[b]
+            let d2 = std.num.max(dx * dx + dy * dy, wide * tall)
+            sx += dx * k * k * count[b] / d2
+            sy += dy * k * k * count[b] / d2
+        }
+        fx[i] = sx - px * 0.06
+        fy[i] = sy - py * 0.06
+    }
+    for (a, b) in g.edges {
+        let i = a.to_u64()
+        let j = b.to_u64()
+        let dx = g.x[j] - g.x[i]
+        let dy = g.y[j] - g.y[i]
+        let d = std.f32.sqrt(dx * dx + dy * dy)
+        // A note with many links would otherwise drag all of them onto itself.
+        let pull = d / k * 0.6 / std.f32.sqrt(std.num.min(g.degree[i], g.degree[j]).to_f32())
+        fx[i] = fx[i] + dx * pull
+        fy[i] = fy[i] + dy * pull
+        fx[j] = fx[j] - dx * pull
+        fy[j] = fy[j] - dy * pull
+    }
+    for i in 0..n {
+        let d = std.f32.sqrt(fx[i] * fx[i] + fy[i] * fy[i])
+        if d <= 0.0 { continue }
+        let s = std.num.min(d, g.heat) / d
+        g.x[i] = g.x[i] + fx[i] * s
+        g.y[i] = g.y[i] + fy[i] * s
+    }
+    g.heat = g.heat * 0.975
+    g.tick += 1
+}
+
+/// Left, top, right and bottom of the points.
+pub fn Graph.bounds(g: Graph) -> (f32, f32, f32, f32) {
+    if g.x.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
+    let (l, t, r, b) = (g.x[0], g.y[0], g.x[0], g.y[0])
+    for i in 1..g.x.len() {
+        l = std.num.min(l, g.x[i])
+        r = std.num.max(r, g.x[i])
+        t = std.num.min(t, g.y[i])
+        b = std.num.max(b, g.y[i])
+    }
+    (l, t, r, b)
+}
+
+/// Puts every point inside a pane `w` by `h`, until the person has moved the camera.
+pub fn Graph.frame(mut g: Graph, w: f32, h: f32) {
+    if !g.fit { return }
+    let (l, t, r, b) = g.bounds()
+    g.cx = (l + r) / 2.0
+    g.cy = (t + b) / 2.0
+    g.zoom = std.num.min(std.num.min(w / (r - l + 90.0), h / (b - t + 90.0)), 2.2)
+}
+
+pub fn Graph.screen(g: Graph, i: u64, w: f32, h: f32) -> (f32, f32) {
+    ((g.x[i] - g.cx) * g.zoom + w / 2.0, (g.y[i] - g.cy) * g.zoom + h / 2.0)
+}
+
+/// Screen radius of point `i`: notes with more links are bigger. A crowded vault seen from far
+/// away gets smaller points, so they do not run together.
+pub fn Graph.radius(g: Graph, i: u64) -> f32 {
+    let base = std.num.min(3.2 + std.f32.sqrt(g.degree[i].to_f32()) * 1.5, 18.0)
+    let crowd = std.f32.sqrt(800.0 / std.num.max(g.x.len().to_f32(), 800.0))
+    std.num.max(base * std.f32.sqrt(g.zoom) * std.num.min(crowd + g.zoom * 0.5, 1.0), 1.2)
+}
+
+/// The point under `(x, y)` in the pane, or `NONE`.
+pub fn Graph.pick(g: Graph, x: f32, y: f32, w: f32, h: f32) -> u32 {
+    let best = NONE
+    let near: f32 = 1.0e9
+    for i in 0..g.x.len() {
+        let (px, py) = g.screen(i, w, h)
+        let d = std.f32.sqrt((px - x) * (px - x) + (py - y) * (py - y))
+        if d <= g.radius(i) + 5.0 && d < near { best = i.to_u32(); near = d }
+    }
+    best
+}
+
+/// Zooms by one wheel turn, keeping the world point under the pointer where it is.
+pub fn Graph.wheel(mut g: Graph, x: f32, y: f32, w: f32, h: f32, by: f32) {
+    let wx = (x - w / 2.0) / g.zoom + g.cx
+    let wy = (y - h / 2.0) / g.zoom + g.cy
+    let turn = std.num.max(std.num.min(by / 72.0, 3.0), -3.0)
+    g.zoom = std.num.max(std.num.min(g.zoom * std.f32.pow(0.85, turn), 8.0), 0.02)
+    g.cx = wx - (x - w / 2.0) / g.zoom
+    g.cy = wy - (y - h / 2.0) / g.zoom
+    g.fit = false
+    g.tick += 1
+}
+
+pub fn Graph.press(mut g: Graph, x: f32, y: f32) {
+    g.grip = .Some((x, y, g.cx, g.cy))
+    g.dragged = false
+}
+
+/// The pointer moved: drags the camera while pressed, otherwise lights what is under it.
+pub fn Graph.move_to(mut g: Graph, x: f32, y: f32, w: f32, h: f32) {
+    if g.grip is .Some((sx, sy, cx, cy)) {
+        if !g.dragged && std.f32.abs(x - sx) + std.f32.abs(y - sy) < 4.0 { return }
+        g.dragged = true
+        g.fit = false
+        g.cx = cx - (x - sx) / g.zoom
+        g.cy = cy - (y - sy) / g.zoom
+        g.tick += 1
+        return
+    }
+    let now = g.pick(x, y, w, h)
+    if now != g.hover { g.hover = now; g.tick += 1 }
+}
+
+/// Ends a press. Returns the point clicked, when the press did not turn into a drag.
+pub fn Graph.release(mut g: Graph, x: f32, y: f32, w: f32, h: f32) -> u32 {
+    let was = g.grip is .Some(_) && !g.dragged
+    g.grip = .None
+    if was { g.pick(x, y, w, h) } else { NONE }
+}

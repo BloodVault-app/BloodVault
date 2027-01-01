@@ -1,0 +1,218 @@
+/// Instant search over names, text and tags.
+namespace vault.search
+
+/// Results kept per query. `Results.total` still counts every match.
+pub const LIMIT: u64 = 200
+
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub note: u32
+    /// The line that matched, or 0 when only the name did.
+    pub line: u32
+    pub in_text: bool
+    pub score: i64
+}
+
+pub struct Results {
+    pub hits: Vec<Hit> = []
+    pub total: u64 = 0
+    /// Folded text terms, for highlighting.
+    pub terms: Vec<str> = []
+}
+
+pub struct Query {
+    pub terms: Vec<str> = []
+    pub tags: Vec<str> = []
+}
+
+/// Splits on spaces. `"two words"` stays together and `#name` asks for a tag.
+pub fn parse(raw: str) -> Query {
+    let q = Query {}
+    let s = vault.scan.fold(raw.trim())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == ' ' { i += 1; continue }
+        if s.byte(i) == '"' {
+            let end = std.bytes.find_byte(s, i + 1, n, '"')
+            if end > i + 1 { q.terms.push(s[i + 1..end].clone()) }
+            i = end + 1
+            continue
+        }
+        let end = std.bytes.find_byte(s, i, n, ' ')
+        if s.byte(i) == '#' && end > i + 1 { q.tags.push(s[i + 1..end].clone()) } else { q.terms.push(s[i..end].clone()) }
+        i = end
+    }
+    q
+}
+
+/// True when `tag` is `want` or nested below it.
+pub fn tag_is(tag: str, want: str) -> bool {
+    let t = vault.scan.fold(tag)
+    let w = vault.scan.fold(want)
+    t == w || (t.len() > w.len() && t.starts_with(w) && t.byte(w.len()) == '/')
+}
+
+priv fn has_tag_prefix(note: vault.index.Note, want: str) -> bool {
+    for t in note.tags { if vault.scan.fold(t).starts_with(want) { return true } }
+    false
+}
+
+/// Letters of `needle` in order inside `name`, scored by how close together they are.
+priv fn fuzzy(name: str, needle: str) -> Option<i64> {
+    if needle.len() < 2 { return .None }
+    let at: u64 = 0
+    let gaps: i64 = 0
+    let first = true
+    for i in 0..needle.len() {
+        let k = std.bytes.find_byte(name, at, name.len(), needle.byte(i))
+        if k == name.len() { return .None }
+        if !first { gaps += (k - at).to_i64() }
+        first = false
+        at = k + 1
+    }
+    if gaps > 12 { .None } else { .Some(160 - gaps * 8) }
+}
+
+priv fn name_score(name: str, term: str) -> i64 {
+    if name == term { return 1000 }
+    if name.starts_with(term) { return 700 - std.num.min(name.len(), 200).to_i64() }
+    let at = name.find(term) catch { NotFound {} => return 0 }
+    let edge = name.byte(at - 1)
+    let word = edge == ' ' || edge == '-' || edge == '_' || edge == '.'
+    (if word { 500 } else { 400 }) - std.num.min(name.len(), 200).to_i64()
+}
+
+pub fn run(ix: vault.index.Index, raw: str) -> Results {
+    let q = parse(raw)
+    let out = Results {}
+    if q.terms.is_empty() && q.tags.is_empty() { return out }
+    let whole = std.text.join(q.terms, " ")
+    let found: Vec<Hit> = []
+    for i in 0..ix.notes.len() {
+        let score: i64 = 0
+        let in_text = false
+        let ok = true
+        for t in q.tags { if !has_tag_prefix(ix.notes[i], t) { ok = false; break } }
+        if !ok { continue }
+        if q.terms.len() > 1 { score += name_score(ix.notes[i].name_fold, whole) }
+        for t in q.terms {
+            let s = name_score(ix.notes[i].name_fold, t)
+            if s > 0 { score += s; continue }
+            if ix.notes[i].text_fold.contains(t) { score += 60; in_text = true; continue }
+            if ix.notes[i].path_fold.contains(t) { score += 40; continue }
+            if q.terms.len() == 1 && fuzzy(ix.notes[i].name_fold, t) is .Some(f) { score += f - 120; continue }
+            ok = false
+            break
+        }
+        if ok && q.terms.len() > 1 && in_text && ix.notes[i].text_fold.contains(whole) { score += 50 }
+        if ok { found.push(Hit { note: i.to_u32(), line: 0, in_text, score }) }
+    }
+    out.total = found.len()
+    // Ties keep path order.
+    found.sort_by { a, b =>
+        let by = b.score.cmp(a.score)
+        if by is .Equal { a.note.cmp(b.note) } else { by }
+    }
+    // The line shown has the words together when some line does.
+    let wanted: Vec<str> = if q.terms.len() > 1 { [whole.clone()] } else { [] }
+    for t in q.terms { wanted.push(t.clone()) }
+    for k in 0..std.num.min(found.len(), LIMIT) {
+        let h = found[k]
+        let n = h.note.to_u64()
+        // Words the name already shows say less than the rest, so they go last.
+        for pass in 0..2u64 {
+            for t in wanted {
+                if ix.notes[n].name_fold.contains(t) != (pass == 1) { continue }
+                if first_line(ix.notes[n], t) is .Some(line) { h.line = line; h.in_text = true; break }
+            }
+            if h.in_text && h.line > 0 { break }
+        }
+        out.hits.push(h)
+    }
+    out.terms = move q.terms
+    out
+}
+
+/// The first line with `term` that is not just the name as a heading, or that heading.
+priv fn first_line(note: vault.index.Note, term: str) -> Option<u32> {
+    let n = note.text_fold.len()
+    let title = "# ${note.name_fold}"
+    let start: u64 = 0
+    let line: u32 = 0
+    let heading: Option<u32> = .None
+    while start < n {
+        let end = std.bytes.find_byte(note.text_fold, start, n, '\n')
+        let text: str = note.text_fold[start..end].clone()
+        if text.contains(term) {
+            if text.trim() != title { return .Some(line) }
+            heading = .Some(line)
+        }
+        start = end + 1
+        line += 1
+    }
+    heading
+}
+
+/// `line` cut to start a little before byte `at`, at a word when there is one.
+pub fn from_near(line: str, at: u64) -> str {
+    if at <= 48 { return line.clone() }
+    let near = std.text.floor_char_boundary(line, at - 32)
+    let gap = std.bytes.find_byte(line, near, at, ' ')
+    let start = if gap < at { gap + 1 } else { near }
+    "\u{2026}${line[start..line.len()]}"
+}
+
+/// Notes carrying `tag` or a tag nested below it, in path order.
+pub fn with_tag(ix: vault.index.Index, tag: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..ix.notes.len() {
+        for t in ix.notes[i].tags { if tag_is(t, tag) { out.push(i.to_u32()); break } }
+    }
+    out
+}
+
+/// Byte range in `line` that folds to `term`, for highlighting accented text.
+pub fn find_in_line(line: str, term: str) -> Option<(u64, u64)> {
+    if term.is_empty() { return .None }
+    let folded = vault.scan.fold(line)
+    let at = folded.find(term) catch { NotFound {} => return .None }
+    if std.bytes.find_non_ascii(line, 0, line.len()) == line.len() { return .Some((at, at + term.len())) }
+    // Folding changed lengths: walk both until each end lines up.
+    let start: Option<u64> = .None
+    let seen: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let d = std.text.decode_char(line, i)
+        let width = vault.scan.fold(line[i..i + d.len].clone()).len()
+        if width > 0 {
+            if seen >= at + term.len() { return .Some((start ?? i, i)) }
+            if seen >= at && start is .None { start = .Some(i) }
+            seen += width
+        }
+        i += d.len
+    }
+    if start is .Some(s) { .Some((s, line.len())) } else { .None }
+}
+
+/// Every place `text` contains `term`, ignoring case and accents, line by line.
+pub fn find_all(text: str, term: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let want = vault.scan.fold(term)
+    if want.is_empty() { return out }
+    let at: u64 = 0
+    let n = text.len()
+    while at < n {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let from = at
+        while from < end {
+            let rest: str = text[from..end].clone()
+            let (a, z) = find_in_line(rest, want) ?? (0, 0)
+            if z <= a { break }
+            out.push((from + a, from + z))
+            from += z
+        }
+        at = end + 1
+    }
+    out
+}

@@ -1,0 +1,114 @@
+/// Navigation and embeds share the same source ranges. Offsets refer to the
+/// original note, including its frontmatter.
+namespace vault.refs
+
+/// The part after #, excluding an optional wikilink label. Also accept Note^id.
+pub fn fragment(inner: str) -> str {
+    let end = inner.find("|") ?? inner.len()
+    if end > 0 && end < inner.len() && inner.byte(end - 1) == '\\' { end -= 1 }
+    let at = std.bytes.find_byte2(inner, 0, end, '#', '^')
+    if at >= end { return "" }
+    if inner.byte(at) == '#' { at += 1 }
+    inner[at..end].trim()
+}
+
+/// A separate ^id line names the preceding block, including list or quote markers.
+priv fn preceding(text: str, base: u64, marker: u64) -> Option<md.Span> {
+    let end = marker
+    while end > base && text.byte(end - 1) <= 32 { end -= 1 }
+    if end == base { return .None }
+    let start = end
+    while start > base {
+        let line = start
+        while line > base && text.byte(line - 1) != '\n' { line -= 1 }
+        if text[line..start].trim().is_empty() { break }
+        start = line
+        if start > base { start -= 1 }
+    }
+    if start > base && text.byte(start) == '\n' { start += 1 }
+    .Some(md.Span { start, end })
+}
+
+/// Match only parsed headings and paragraph suffixes. Code and frontmatter
+/// cannot supply a destination. A section includes all its subheadings.
+pub fn locate(text: str, part: str) -> Option<md.Span> {
+    let base = vault.scan.body_start(text)
+    if part.is_empty() { return .Some(md.Span { start: base, end: text.len() }) }
+    if part.contains("#") && !part.starts_with("^") {
+        let start: u64 = 0
+        let end = text.len()
+        for piece in part.split("#") {
+            if piece.trim().is_empty() { return .None }
+            let sub = single(text[start..end].clone(), piece.trim())?
+            end = start + sub.end
+            start += sub.start
+        }
+        return .Some(md.Span { start, end })
+    }
+    single(text, part)
+}
+
+priv fn single(text: str, part: str) -> Option<md.Span> {
+    let block = part.starts_with("^")
+    if block && (part.len() == 1 || part.contains(" ")) { return .None }
+    let exact = section(text, part, block, false)
+    if block || exact.is_some() { return exact }
+    section(text, part, false, true)
+}
+
+priv fn heading_key(text: str, loose: bool) -> str {
+    if loose { vault.scan.fold(text) } else { vault.scan.name_key(text) }
+}
+
+priv fn section(text: str, part: str, block: bool, loose: bool) -> Option<md.Span> {
+    let base = vault.scan.body_start(text)
+    let key = heading_key(part, loose)
+    let found: Option<md.Span> = .None
+    let rank: u64 = 0
+    md.parse_events(text[base..text.len()].clone(), .Gfm) { batch, mut _inl =>
+        for i in 0..batch.events.len() {
+            if rank == 0 && found is .Some(_) { break }
+            let src = batch.sources[i]
+            let start = base + src.start
+            match batch.events[i] {
+                .Heading { level, text: title } => if !block {
+                    if rank > 0 && level <= rank {
+                        if found is .Some(section) { found = .Some(md.Span { start: section.start, end: start }) }
+                        rank = 0
+                    } else if rank == 0 && heading_key(std.text.from_utf8_lossy(title.slice(batch.text)).trim(), loose) == key {
+                        found = .Some(md.Span { start, end: text.len() })
+                        rank = level
+                    }
+                }
+                .Para { text: _, parent: _ } => if block {
+                    let end = base + src.end
+                    while end > start && text.byte(end - 1) <= 32 { end -= 1 }
+                    if end - start < part.len() || !text.is_char_boundary(end - part.len()) { continue }
+                    let marker = end - part.len()
+                    if !std.text.eq_ignore_ascii_case(text[marker..end], part) { continue }
+                    if marker == start { found = preceding(text, base, start) }
+                    else if text.byte(marker - 1) <= 32 {
+                        let stop = marker
+                        while stop > start && text.byte(stop - 1) <= 32 { stop -= 1 }
+                        found = .Some(md.Span { start, end: stop })
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+pub fn outline(text: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let base = vault.scan.body_start(text)
+    md.parse_events(text[base..text.len()].clone(), .Gfm) { batch, mut _inl =>
+        for i in 0..batch.events.len() {
+            if batch.events[i] is .Heading { level: _, text: title } {
+                out.push((std.text.from_utf8_lossy(title.slice(batch.text)).trim(), base + batch.sources[i].start))
+            }
+        }
+    }
+    out
+}

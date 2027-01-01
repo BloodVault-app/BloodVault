@@ -1,0 +1,569 @@
+/// JSON Canvas files: the nodes and edges Obsidian stores in a `.canvas` file, with the camera
+/// that looks at them. Nothing here touches the disk or the window.
+namespace vault.canvas
+
+pub fn linux_clipboard_png() -> Option<Vec<u8>> needs { vault.plugins.Js } {
+    if vault.plugins.Js.canvas_clipboard() != 0 { return .None }
+    let n = vault.plugins.Js.canvas_result_len()
+    let buf = std.bytes.Bytes.zeroed(n)
+    let out: [u8] = buf.slice_mut(0, n)
+    if vault.plugins.Js.canvas_result(mut out) != n { return .None }
+    .Some(buf.into_vec())
+}
+
+/// Safe, lossless insertion of a node into the original JSON text.
+pub fn append_json(raw: str, node: str) -> Option<str> needs { vault.plugins.Js } {
+    if vault.plugins.Js.canvas_append(std.bytes.of_str(raw).view_of(), std.bytes.of_str(node).view_of()) != 0 { return .None }
+    let n = vault.plugins.Js.canvas_result_len()
+    let buf = std.bytes.Bytes.zeroed(n)
+    let out: [u8] = buf.slice_mut(0, n)
+    if vault.plugins.Js.canvas_result(mut out) != n { return .None }
+    .Some(std.text.from_utf8_lossy(buf.into_vec().view_of()))
+}
+
+/// Applies node geometry changes and deletions, keeping the rest of the JSON text intact.
+pub fn edit_json(raw: str, ops: str) -> Option<str> needs { vault.plugins.Js } {
+    if vault.plugins.Js.canvas_edit(std.bytes.of_str(raw).view_of(), std.bytes.of_str(ops).view_of()) != 0 { return .None }
+    let n = vault.plugins.Js.canvas_result_len()
+    let buf = std.bytes.Bytes.zeroed(n)
+    let out: [u8] = buf.slice_mut(0, n)
+    if vault.plugins.Js.canvas_result(mut out) != n { return .None }
+    .Some(std.text.from_utf8_lossy(buf.into_vec().view_of()))
+}
+
+/// A node is never shown past this many. A file past it is left as it is.
+pub const MAX_NODES: u64 = 4096
+/// Edges past this many are ignored when reading.
+pub const MAX_EDGES: u64 = 8192
+pub const NONE: u32 = 0xffff_ffff
+pub const MIN_ZOOM: f32 = 0.001
+pub const MAX_ZOOM: f32 = 8.0
+/// Empty space kept around the board when it is fitted to the pane.
+priv const MARGIN: f32 = 48.0
+/// How close to an edge, in screen points, a press must land to resize.
+pub const EDGE_PX: f32 = 8.0
+/// Number of u64 words in a View selection bit set (4096 nodes).
+priv const SEL_WORDS: u64 = 64
+
+/// What a node holds. The JSON Canvas format has four kinds.
+@derive(Copy, Eq, Show)
+pub enum NodeKind { Text, File, Link, Group }
+
+/// A side of a node an edge leaves or reaches.
+@derive(Copy, Eq, Show)
+pub enum Side { Top, Right, Bottom, Left }
+
+pub struct Node {
+    pub id: str
+    pub kind: NodeKind
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    /// "1" to "6" or a hex color, empty when the theme decides.
+    pub color: str = ""
+    pub text: str = ""
+    pub file: str = ""
+    pub subpath: str = ""
+    pub url: str = ""
+    pub label: str = ""
+    pub background: str = ""
+}
+
+pub struct Edge {
+    pub id: str
+    pub from_node: str
+    pub to_node: str
+    pub from_side: Side = .Right
+    pub to_side: Side = .Left
+    pub from_end: str = "none"
+    pub to_end: str = "arrow"
+    pub color: str = ""
+    pub label: str = ""
+}
+
+/// One canvas file as read from disk.
+pub struct Board {
+    pub nodes: Vec<Node> = []
+    pub edges: Vec<Edge> = []
+}
+
+/// The camera and the pointer over a canvas on screen.
+@derive(Copy)
+pub struct View {
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+    pub zoom: f32 = 1.0
+    /// Follow the board when the pane changes size, until the person moves the camera.
+    pub fit: bool = true
+    pub hover: u32 = NONE
+    /// Which nodes are selected, one bit per node index.
+    pub selected_bits: [u64; 64] = [0; 64]
+    pub grip: bool = false
+    pub panning: bool = false
+    pub moving: bool = false
+    pub lasso: bool = false
+    pub lasso_add: bool = false
+    pub resize: u32 = NONE
+    pub resize_x: i8 = 0
+    pub resize_y: i8 = 0
+    pub resize_aspect: f32 = 1.0
+    pub gx: f32 = 0.0
+    pub gy: f32 = 0.0
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    pub dragged: bool = false
+    pub pointer_inside: bool = false
+    pub pointer_x: f32 = 0.0
+    pub pointer_y: f32 = 0.0
+    pub selection_box: bool = false
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+}
+
+priv fn text_field(c: std.json.Cursor, key: str, fallback: str) -> str {
+    let got = c.opt_str(key) catch { std.json.Bad { .. } => .None }
+    got ?? fallback.clone()
+}
+
+priv fn num_field(c: std.json.Cursor, key: str, fallback: f32) -> f32 {
+    let got = c.opt_f64(key) catch { std.json.Bad { .. } => .None }
+    match got { .Some(x) => x.to_f32(), .None => fallback }
+}
+
+priv fn side_of(raw: str, fallback: Side) -> Side {
+    let low = std.text.ascii_lower_str(raw.trim())
+    if low == "top" { .Top }
+    else if low == "right" { .Right }
+    else if low == "bottom" { .Bottom }
+    else if low == "left" { .Left }
+    else { fallback }
+}
+
+priv fn kind_of(raw: str) -> Option<NodeKind> {
+    let low = std.text.ascii_lower_str(raw.trim())
+    if low == "text" { .Some(.Text) }
+    else if low == "file" { .Some(.File) }
+    else if low == "link" { .Some(.Link) }
+    else if low == "group" { .Some(.Group) }
+    else { .None }
+}
+
+priv fn parse_node(item: std.json.Cursor) -> Option<Node> {
+    let id = text_field(item, "id", "")
+    if id.is_empty() { return .None }
+    let kind = kind_of(text_field(item, "type", ""))?
+    let width = std.num.max(num_field(item, "width", 250.0), 1.0)
+    let height = std.num.max(num_field(item, "height", 60.0), 1.0)
+    .Some(Node {
+        id: id.clone()
+        kind
+        x: num_field(item, "x", 0.0)
+        y: num_field(item, "y", 0.0)
+        width
+        height
+        color: text_field(item, "color", "")
+        text: text_field(item, "text", "")
+        file: text_field(item, "file", "")
+        subpath: text_field(item, "subpath", "")
+        url: text_field(item, "url", "")
+        label: text_field(item, "label", "")
+        background: text_field(item, "background", "")
+    })
+}
+
+priv fn parse_edge(item: std.json.Cursor) -> Option<Edge> {
+    let id = text_field(item, "id", "")
+    let from_node = text_field(item, "fromNode", "")
+    let to_node = text_field(item, "toNode", "")
+    if from_node.is_empty() || to_node.is_empty() { return .None }
+    let end = text_field(item, "toEnd", "arrow")
+    let start = text_field(item, "fromEnd", "none")
+    .Some(Edge {
+        id: if id.is_empty() { "$from_node-$to_node" } else { id }
+        from_node
+        to_node
+        from_side: side_of(text_field(item, "fromSide", ""), .Right)
+        to_side: side_of(text_field(item, "toSide", ""), .Left)
+        from_end: start
+        to_end: end
+        color: text_field(item, "color", "")
+        label: text_field(item, "label", "")
+    })
+}
+
+/// Reads a JSON Canvas file. `.None` when the text is not JSON or has no object at the top.
+pub fn parse(src: str) -> Option<Board> {
+    let root = std.json.Cursor.new(src)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    let b = Board {}
+    let nodes = root.opt_field("nodes") catch { std.json.Bad { .. } => .None }
+    if nodes is .Some(start) {
+        let it = start
+        while b.nodes.len() < MAX_NODES && (it.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(item) {
+            if parse_node(item) is .Some(node) { b.nodes.push(move node) }
+        }
+    }
+    let edges = root.opt_field("edges") catch { std.json.Bad { .. } => .None }
+    if edges is .Some(start) {
+        let it = start
+        while b.edges.len() < MAX_EDGES && (it.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(item) {
+            if parse_edge(item) is .Some(edge) { b.edges.push(move edge) }
+        }
+    }
+    .Some(b)
+}
+
+/// The node with `id`, if the board has one.
+pub fn Board.find(b: Board, id: str) -> Option<u64> {
+    for i in 0..b.nodes.len() { if b.nodes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Left, top, right and bottom of every node.
+pub fn Board.bounds(b: Board) -> (f32, f32, f32, f32) {
+    if b.nodes.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
+    let n = b.nodes[0]
+    let (l, t, r, bot) = (n.x, n.y, n.x + n.width, n.y + n.height)
+    for i in 1..b.nodes.len() {
+        let n = b.nodes[i]
+        l = std.num.min(l, n.x)
+        t = std.num.min(t, n.y)
+        r = std.num.max(r, n.x + n.width)
+        bot = std.num.max(bot, n.y + n.height)
+    }
+    (l, t, r, bot)
+}
+
+/// Where an edge leaves or reaches the box of `n`.
+pub fn Node.anchor(n: Node, at: Side) -> (f32, f32) {
+    match at {
+        .Top => (n.x + n.width / 2.0, n.y)
+        .Right => (n.x + n.width, n.y + n.height / 2.0)
+        .Bottom => (n.x + n.width / 2.0, n.y + n.height)
+        .Left => (n.x, n.y + n.height / 2.0)
+    }
+}
+
+/// Fits the board inside a pane `w` by `h`, keeping the whole board in view.
+pub fn View.frame(mut v: View, b: Board, w: f32, h: f32) {
+    if !v.fit { return }
+    if b.nodes.is_empty() { v.cx = 0.0; v.cy = 0.0; v.zoom = 1.0; return }
+    let (l, t, r, bot) = b.bounds()
+    let bw = std.num.max(r - l, 1.0)
+    let bh = std.num.max(bot - t, 1.0)
+    let z = std.num.min((w - MARGIN * 2.0) / bw, (h - MARGIN * 2.0) / bh)
+    v.zoom = std.num.max(std.num.min(z, MAX_ZOOM), MIN_ZOOM)
+    v.cx = (l + r) / 2.0
+    v.cy = (t + bot) / 2.0
+}
+
+/// World point to screen point in a pane `w` by `h`.
+pub fn View.screen(v: View, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    ((x - v.cx) * v.zoom + w / 2.0, (y - v.cy) * v.zoom + h / 2.0)
+}
+
+pub fn View.world(v: View, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    ((x - w / 2.0) / v.zoom + v.cx, (y - h / 2.0) / v.zoom + v.cy)
+}
+
+/// The top node under a screen point, or `NONE`.
+pub fn View.pick(v: View, b: Board, x: f32, y: f32, w: f32, h: f32) -> u32 {
+    let (wx, wy) = v.world(x, y, w, h)
+    let back = b.nodes.len()
+    // Groups sit behind the cards on them, so a card wins over the group that holds it.
+    for k in 0..back {
+        let i = back - 1 - k
+        let n = b.nodes[i]
+        if n.kind != .Group && wx >= n.x && wy >= n.y && wx <= n.x + n.width && wy <= n.y + n.height { return i.to_u32() }
+    }
+    for k in 0..back {
+        let i = back - 1 - k
+        let n = b.nodes[i]
+        if wx >= n.x && wy >= n.y && wx <= n.x + n.width && wy <= n.y + n.height { return i.to_u32() }
+    }
+    NONE
+}
+
+/// Zooms by one wheel turn, keeping the world point under the pointer where it is.
+pub fn View.wheel(mut v: View, x: f32, y: f32, w: f32, h: f32, by: f32) {
+    let (wx, wy) = v.world(x, y, w, h)
+    let turn = std.num.max(std.num.min(by / 72.0, 3.0), -3.0) * 1.69
+    v.zoom = std.num.max(std.num.min(v.zoom * std.f32.pow(0.85, turn), MAX_ZOOM), MIN_ZOOM)
+    v.cx = wx - (x - w / 2.0) / v.zoom
+    v.cy = wy - (y - h / 2.0) / v.zoom
+    v.fit = false
+}
+
+pub fn View.is_selected(v: View, i: u32) -> bool {
+    if i == NONE { return false }
+    let n = i.to_u64()
+    let w = n / 64
+    if w >= SEL_WORDS { return false }
+    ((v.selected_bits[w] >> (n % 64)) & 1) != 0
+}
+
+pub fn View.clear_selection(mut v: View) {
+    for i in 0..SEL_WORDS { v.selected_bits[i] = 0 }
+}
+
+pub fn View.add_selected(mut v: View, i: u32) {
+    if i == NONE { return }
+    let n = i.to_u64()
+    let w = n / 64
+    if w >= SEL_WORDS { return }
+    v.selected_bits[w] = v.selected_bits[w] | (1u64 << (n % 64))
+}
+
+pub fn View.toggle_selected(mut v: View, i: u32) {
+    if i == NONE { return }
+    let n = i.to_u64()
+    let w = n / 64
+    if w >= SEL_WORDS { return }
+    v.selected_bits[w] = v.selected_bits[w] ^ (1u64 << (n % 64))
+}
+
+pub fn View.select_only(mut v: View, i: u32) {
+    v.clear_selection()
+    v.add_selected(i)
+}
+
+pub fn View.selected_count(v: View) -> u64 {
+    let n: u64 = 0
+    for i in 0..SEL_WORDS {
+        let x = v.selected_bits[i]
+        while x != 0 {
+            if (x & 1) != 0 { n += 1 }
+            x = x >> 1
+        }
+    }
+    n
+}
+
+/// Which edges of `n` the world point `(x, y)` is close enough to resize from.
+priv fn edge_axes(v: View, n: Node, x: f32, y: f32) -> (i8, i8) {
+    let tol = EDGE_PX / v.zoom
+    if x < n.x - tol || x > n.x + n.width + tol || y < n.y - tol || y > n.y + n.height + tol { return (0, 0) }
+    let left = std.f32.abs(x - n.x) <= tol
+    let right = std.f32.abs(x - (n.x + n.width)) <= tol
+    let top = std.f32.abs(y - n.y) <= tol
+    let bottom = std.f32.abs(y - (n.y + n.height)) <= tol
+    let ax: i8 = 0
+    if left && right {
+        if x < n.x + n.width / 2.0 { ax = -1 } else { ax = 1 }
+    } else if left { ax = -1 } else if right { ax = 1 }
+    let ay: i8 = 0
+    if top && bottom {
+        if y < n.y + n.height / 2.0 { ay = -1 } else { ay = 1 }
+    } else if top { ay = -1 } else if bottom { ay = 1 }
+    (ax, ay)
+}
+
+/// Edge axes of the non-group node under a screen point, for the resize cursor.
+pub fn View.edge_at(v: View, b: Board, x: f32, y: f32, w: f32, h: f32) -> (i8, i8) {
+    let picked = v.pick(b, x, y, w, h)
+    if picked == NONE { return (0, 0) }
+    let n = b.nodes[picked.to_u64()]
+    if n.kind == .Group { return (0, 0) }
+    let (wx, wy) = v.world(x, y, w, h)
+    edge_axes(v, n, wx, wy)
+}
+
+pub fn View.press(mut v: View, b: Board, x: f32, y: f32, w: f32, h: f32, pan: bool, shift: bool) {
+    v.grip = true
+    v.panning = pan
+    v.moving = false
+    v.lasso = false
+    v.lasso_add = false
+    v.resize = NONE
+    v.resize_x = 0
+    v.resize_y = 0
+    v.resize_aspect = 1.0
+    v.gx = x
+    v.gy = y
+    v.px = x
+    v.py = y
+    v.dragged = false
+    if pan { return }
+    let picked = v.pick(b, x, y, w, h)
+    let hit = if picked != NONE && b.nodes[picked.to_u64()].kind != .Group { picked } else { NONE }
+    if shift {
+        if hit != NONE { v.toggle_selected(hit) }
+        else { v.lasso = true; v.lasso_add = true }
+        return
+    }
+    if hit != NONE {
+        let n = b.nodes[hit.to_u64()]
+        let (wx, wy) = v.world(x, y, w, h)
+        let (ax, ay) = edge_axes(v, n, wx, wy)
+        if ax != 0 || ay != 0 {
+            if !v.is_selected(hit) { v.select_only(hit) }
+            v.resize = hit
+            v.resize_x = ax
+            v.resize_y = ay
+            v.resize_aspect = if n.height > 0.0 { n.width / n.height } else { 1.0 }
+            return
+        }
+        if !v.is_selected(hit) { v.select_only(hit) }
+        v.moving = true
+        return
+    }
+    v.lasso = true
+}
+
+/// Moves every selected node by the pointer's world delta.
+priv fn View.drag_selected(mut v: View, mut b: Board, x: f32, y: f32) -> bool {
+    let dx = (x - v.px) / v.zoom
+    let dy = (y - v.py) / v.zoom
+    if dx == 0.0 && dy == 0.0 { return false }
+    let changed = false
+    for i in 0..b.nodes.len() {
+        if v.is_selected(i.to_u32()) {
+            b.nodes[i].x = b.nodes[i].x + dx
+            b.nodes[i].y = b.nodes[i].y + dy
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Resizes the node whose edge was grabbed, keeping its original aspect ratio.
+priv fn View.drag_resize(mut v: View, mut b: Board, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let ii = v.resize.to_u64()
+    if v.resize == NONE || ii >= b.nodes.len() { return false }
+    let (wx, wy) = v.world(x, y, w, h)
+    let nx = b.nodes[ii].x
+    let ny = b.nodes[ii].y
+    let nw = b.nodes[ii].width
+    let nh = b.nodes[ii].height
+    let aspect = if v.resize_aspect > 0.0 { v.resize_aspect } else { 1.0 }
+    let min_side = std.num.max(4.0, 8.0 / v.zoom)
+    let fw: f32 = 0.0
+    let fh: f32 = 0.0
+    if v.resize_x != 0 {
+        let target = if v.resize_x > 0 { wx - nx } else { nx + nw - wx }
+        fw = std.num.max(target, min_side)
+        fh = fw / aspect
+        if fh < min_side { fh = min_side; fw = fh * aspect }
+        if v.resize_x < 0 { b.nodes[ii].x = nx + nw - fw }
+    } else if v.resize_y != 0 {
+        let target = if v.resize_y > 0 { wy - ny } else { ny + nh - wy }
+        fh = std.num.max(target, min_side)
+        fw = fh * aspect
+        if fw < min_side { fw = min_side; fh = fw / aspect }
+        if v.resize_y < 0 { b.nodes[ii].y = ny + nh - fh }
+    } else { return false }
+    if fw == nw && fh == nh { return false }
+    b.nodes[ii].width = fw
+    b.nodes[ii].height = fh
+    true
+}
+
+/// Drags the camera while pressed, moves or resizes selected nodes, lasso-selects, or hovers.
+pub fn View.move_to(mut v: View, mut b: Board, x: f32, y: f32, w: f32, h: f32) -> bool {
+    v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+    v.pointer_x = x
+    v.pointer_y = y
+    if v.grip {
+        if !v.dragged && std.f32.abs(x - v.gx) + std.f32.abs(y - v.gy) < 4.0 { return false }
+        v.dragged = true
+        let changed = false
+        if v.panning {
+            v.fit = false
+            v.cx = v.cx - (x - v.px) / v.zoom
+            v.cy = v.cy - (y - v.py) / v.zoom
+        } else if v.resize != NONE {
+            changed = v.drag_resize(mut b, x, y, w, h)
+        } else if v.moving {
+            changed = v.drag_selected(mut b, x, y)
+        } else if v.lasso {
+            let (x0, y0) = v.world(v.gx, v.gy, w, h)
+            let (x1, y1) = v.world(x, y, w, h)
+            v.left = std.num.min(x0, x1)
+            v.top = std.num.min(y0, y1)
+            v.right = std.num.max(x0, x1)
+            v.bottom = std.num.max(y0, y1)
+            v.selection_box = true
+        }
+        v.px = x
+        v.py = y
+        return changed
+    }
+    let now = v.pick(b, x, y, w, h)
+    if now != v.hover { v.hover = now }
+    false
+}
+
+/// Ends a press. A lasso drag becomes the new selection; a plain click on empty space clears it.
+pub fn View.release(mut v: View, b: Board, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let changed = false
+    if v.grip && !v.panning && v.lasso {
+        if v.dragged {
+            let (x0, y0) = v.world(v.gx, v.gy, w, h)
+            let (x1, y1) = v.world(x, y, w, h)
+            v.left = std.num.min(x0, x1)
+            v.top = std.num.min(y0, y1)
+            v.right = std.num.max(x0, x1)
+            v.bottom = std.num.max(y0, y1)
+            if !v.lasso_add { v.clear_selection() }
+            for i in 0..b.nodes.len() {
+                let n = b.nodes[i]
+                if n.kind != .Group && n.x < v.right && n.x + n.width > v.left && n.y < v.bottom && n.y + n.height > v.top {
+                    v.add_selected(i.to_u32())
+                }
+            }
+            changed = true
+        } else if !v.lasso_add {
+            v.clear_selection()
+            changed = true
+        }
+    }
+    v.selection_box = false
+    v.grip = false
+    v.panning = false
+    v.moving = false
+    v.lasso = false
+    v.lasso_add = false
+    v.resize = NONE
+    v.dragged = false
+    changed
+}
+
+/// A node is selected by a click or by intersection with the last marquee.
+pub fn View.has_selected(v: View, n: Node, i: u32) -> bool {
+    if v.is_selected(i) { return true }
+    v.selection_box && n.kind != .Group && n.x < v.right && n.x + n.width > v.left && n.y < v.bottom && n.y + n.height > v.top
+}
+
+/// Removes every selected node from the board, returning whether any went.
+pub fn Board.delete_selected(mut b: Board, v: View) -> bool {
+    let keep: Vec<Node> = Vec.with_capacity(b.nodes.len())
+    let removed: Map<str, bool> = []
+    let i: u64 = 0
+    let nodes: Vec<Node> = std.mem.replace(mut b.nodes, [])
+    for n in move nodes {
+        if v.is_selected(i.to_u32()) { removed.insert(n.id.clone(), true) } else { keep.push(move n) }
+        i += 1
+    }
+    let changed = keep.len() != i
+    b.nodes = move keep
+    if changed {
+        let edges = std.mem.replace(mut b.edges, [])
+        for edge in move edges {
+            if removed.lookup(edge.from_node).is_none() && removed.lookup(edge.to_node).is_none() {
+                b.edges.push(move edge)
+            }
+        }
+    }
+    changed
+}
+
+/// Wheel motion scrolls the world, preserving the current scale.
+pub fn View.scroll(mut v: View, dx: f32, dy: f32) {
+    v.cx = v.cx + dx / v.zoom
+    v.cy = v.cy + dy * 2.6 / v.zoom
+    v.fit = false
+}

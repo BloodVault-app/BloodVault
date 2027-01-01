@@ -1,0 +1,2564 @@
+/// What the app knows and how each message changes it. Nothing here touches the disk or the
+/// window: work for them is queued in `State.jobs` and done by `vault.work`.
+namespace vault.app
+
+pub const EDIT_PT: f32 = 14.0
+/// Shapes of the mouse pointer.
+pub const ARROW: u8 = 0
+pub const IBEAM: u8 = 1
+pub const HAND: u8 = 2
+pub const RESIZE_EW: u8 = 3
+pub const RESIZE_NS: u8 = 4
+pub const RESIZE_NWSE: u8 = 5
+pub const RESIZE_NESW: u8 = 6
+pub const ROW_H: f32 = 24.0
+pub const TASK_H: f32 = 30.0
+pub const PAD_X: f32 = 32.0
+pub const PAD_TOP: f32 = 22.0
+pub const PAD_END: f32 = 120.0
+pub const TREE_H: f32 = 28.0
+pub const BACK_H: f32 = 66.0
+pub const HIT_H: f32 = 50.0
+pub const HITS_SHOWN: u64 = 9
+pub const SIDE_W: f32 = 264.0
+pub const INFO_W: f32 = 272.0
+pub const TABS_H: f32 = 40.0
+pub const BAR_H: f32 = 40.0
+pub const FIND_H: f32 = 42.0
+pub const STATUS_H: f32 = 28.0
+pub const STAR_H: f32 = 34.0
+pub const REPOSITORY: str = "https://github.com/DevModee/BloodVault"
+pub const SIDE_HEAD_H: f32 = 128.0
+pub const INFO_HEAD_H: f32 = 40.0
+priv const TEXT_MAX: f32 = 740.0
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Read, Write, Split }
+
+@derive(Copy, Eq, Show)
+pub enum Side { Files, Tags }
+
+@derive(Copy, Eq, Show)
+pub enum Area { Tree, Edit, Read, Backs, Tasks, Chat }
+
+@derive(Eq, Show)
+pub enum Op {
+    Insert { text: str }
+    Newline
+    Backspace { word: bool }
+    Delete { word: bool }
+    Indent { out: bool }
+    Go { motion: vault.edit.Motion, extend: bool }
+    All
+    Undo
+    Redo
+    Copy
+    Cut
+    Paste
+    Mark { mark: str }
+    Task
+    Press { x: f32, y: f32, clicks: u32, extend: bool }
+    Drag { x: f32, y: f32 }
+    Release
+}
+
+@derive(Copy, Eq, Show)
+pub enum Choice { Save, Discard, Cancel, Overwrite, Reload, Delete }
+
+/// What to do about the line that asks for a star.
+@derive(Copy, Eq, Show)
+pub enum StarReply { Open, Later, Never }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Window { w: f32, h: f32 }
+    Idle
+    Grab
+    Close
+    PickFolder
+    OpenVault { root: str }
+    Rescan
+    Open { path: str, fresh: bool, line: Option<u32> }
+    Link { at: u32, fresh: bool }
+    CopyBlock { at: u64 }
+    Tab { at: u64 }
+    CloseTab { at: u64 }
+    CloseActive
+    NextTab { back: bool }
+    Back
+    Forward
+    SetMode { mode: Mode }
+    ToggleMode
+    Save
+    ToggleSide
+    ToggleInfo
+    ToggleChat
+    ChatProvider { grok: bool }
+    ChatDraft { text: str }
+    ChatAttach { selection: bool }
+    ChatDetach
+    ChatSend
+    ChatStop
+    ChatNew
+    ChatCopy { at: u64 }
+    ShowSide { side: Side }
+    Fold { path: str }
+    Filter { tag: str }
+    ClearFilter
+    Scroll { area: Area, by: f32 }
+    ScrollTo { area: Area, part: f32 }
+    ReadKey { by: f32 }
+    Calendar { by: i64 }
+    Day { index: u64 }
+    Palette
+    Query { text: str }
+    QueryTick { row: u64 }
+    Step { by: i64 }
+    /// Move in, or take from, the list under `[[`.
+    SuggestStep { by: i64 }
+    SuggestPick { at: u64 }
+    /// Picking text in the reading view, at a point of the page.
+    ReadPress { x: f32, y: f32, clicks: u32, extend: bool }
+    /// `past` is how far above or below the pane the pointer is.
+    ReadDrag { x: f32, y: f32, past: f32 }
+    ReadRelease
+    ReadCopy
+    ReadAll
+    Pick { at: u64, fresh: bool }
+    PickHere { fresh: bool }
+    Escape
+    Find
+    FindText { text: str }
+    FindNext { back: bool }
+    NewNote
+    FolderEdit { path: str }
+    FolderName { text: str }
+    FolderOk
+    FolderTrash
+    Rename
+    Delete
+    /// Read the folder again, quietly.
+    Refresh
+    Name { text: str }
+    NameOk
+    Answer { choice: Choice }
+    Edit { op: Op }
+    BoardPress { x: f32, y: f32 }
+    BoardMove { x: f32, y: f32 }
+    BoardDrop { x: f32, y: f32 }
+    BoardScroll { dx: f32, dy: f32 }
+    ToggleGraph
+    ToggleTasks
+    TasksShowDone
+    TaskTick { at: u64 }
+    TaskOpen { at: u64 }
+    /// Today's note.
+    Today
+    /// The list of templates to insert.
+    Templates
+    /// The commands of the plugins, and turning them on and off.
+    Commands
+    /// A note opened from the palette goes to a tab of its own.
+    NewTab
+    /// Bring back the tab closed last.
+    Reopen
+    /// Check or uncheck the task on the caret's line.
+    ToggleTask
+    /// Find, with a line to replace with.
+    Replace
+    ReplaceText { text: str }
+    ReplaceOne
+    ReplaceAll
+    ToggleTheme
+    Star { reply: StarReply }
+    /// The mouse went over text, a link or something else.
+    Pointer { shape: u8 }
+    /// Show the picture uploaded as `slot` over the whole window.
+    Zoom { slot: u64 }
+    GraphPress { x: f32, y: f32 }
+    GraphMove { x: f32, y: f32 }
+    GraphRelease { x: f32, y: f32 }
+    GraphWheel { x: f32, y: f32, by: f32 }
+    CanvasPress { x: f32, y: f32, pan: bool, shift: bool }
+    CanvasMove { x: f32, y: f32 }
+    CanvasPointer { x: f32, y: f32 }
+    CanvasLeave
+    CanvasPaste
+    CanvasDelete
+    CanvasUndo
+    CanvasRedo
+    CanvasRelease { x: f32, y: f32 }
+    CanvasWheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+}
+
+@derive(Eq, Show)
+pub enum Job {
+    History { path: str }
+    Recover { path: str, slot: u64 }
+    PickFolder
+    Load { root: str }
+    Read { path: str, fresh: bool, line: Option<u32>, visit: bool }
+    Save { path: str, force: bool }
+    /// A save nobody asked for: it says nothing, and never opens a dialog.
+    Autosave { path: str }
+    /// Close the tab of `path` if its text reached the disk.
+    CloseSaved { path: str }
+    Create { path: str, text: str, cursor: Option<u64> }
+    Rename { from: str, to: str }
+    Reload { path: str }
+    Picture { path: str }
+    /// Read the folder again and only change what is on screen if something changed there.
+    Refresh
+    Trash { path: str }
+    FolderChange { old: str, name: str, remove: bool }
+    /// Flip the box on `line` of `path`, if it still says `text`.
+    Tick { path: str, line: u32, text: str, done: bool }
+    Url { url: str }
+    /// Open or make the note of today. It needs the date.
+    Today
+    /// Put the template at `path` where the caret is. It needs the date and time.
+    Insert { path: str }
+    /// Turn a plugin of the vault on or off.
+    Toggle { id: str }
+    /// Run a command of a plugin over the open note.
+    Plugin { id: str, command: str }
+    Copy { text: str }
+    Paste
+    PasteCanvas { path: str, x: f32, y: f32, zoom: f32 }
+    CanvasSave { path: str }
+    CanvasUndo { path: str, redo: bool }
+    Search
+    /// Write down whether the light theme is on.
+    Theme
+    /// Open the repository if asked to, and write down when to ask again.
+    Star { reply: StarReply }
+    Quit
+}
+
+pub enum Dialog {
+    None
+    /// Unsaved text in tab `path`, or in several tabs when the window is closing.
+    Unsaved { path: Option<str> }
+    /// `path` changed on disk since it was opened.
+    Conflict { path: str }
+    /// Asking before `path` goes to the trash.
+    Delete { path: str }
+    Folder { old: str, name: str, error: str }
+    RemoveFolder { path: str }
+    Name { from: Option<str>, text: str, error: str }
+}
+
+/// What a derived view was built from, so it is only rebuilt when that changes.
+@derive(Copy, Eq)
+priv struct Stamp { rev: u64 = 0, with: u64 = 0, to: u64 = 0, w: f32 = 0.0, read: bool = false, pics: u64 = 0 }
+
+/// A picture asked for by a note. `slot` stays 0 until it is uploaded, or for good when it
+/// cannot be read.
+pub struct Picture { pub path: str, pub slot: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+/// The window holds 256 images; past this many the cache starts over.
+priv const PICTURES_KEPT: u64 = 200
+/// Canvas boards commonly contain more images than a single note. The window uploads at
+/// most 256 pictures at once on every backend; past this, older pictures are dropped.
+pub const CANVAS_PICTURES_KEPT: u64 = 256
+
+priv struct Listed { ix: u64 = 0, name: str = "", folds: u64 = 0 }
+
+pub struct Find {
+    priv path: str = ""
+    pub text: str = ""
+    /// What a match is replaced with, while the replace line is open.
+    pub swap: Option<str> = .None
+    pub hits: Vec<(u64, u64)> = []
+    pub at: u64 = 0
+    priv key: Stamp = Stamp {}
+}
+
+pub fn nothing() -> (u64, u64) { (0, 0) }
+
+/// One row of the command list. An empty `command` turns the plugin on or off.
+pub struct Action {
+    pub title: str
+    pub hint: str
+    pub plugin: str
+    pub command: str
+}
+
+pub struct Tab {
+    pub board: Option<vault.kanban.Board> = .None
+    priv board_key: u64 = 0
+    pub path: str
+    pub buf: vault.edit.Buffer
+    pub saved: str
+    pub dirty: bool = false
+    /// The last save could not happen, so it waits for the user.
+    pub held: bool = false
+    pub crlf: bool = false
+    pub bom: bool = false
+    pub read_only: bool = false
+    pub stamp: u64 = 0
+    pub mode: Mode = .Read
+    pub edit_y: f32 = 0.0
+    pub read_y: f32 = 0.0
+    /// Text picked in the reading view, from where the drag began to where it is, in `page.text`.
+    pub picked: (u64, u64) = nothing()
+    pub picking: bool = false
+    /// The formatted editor, laid out while the note is in Edit mode.
+    pub live: vault.live.Live = vault.live.Live {}
+    priv live_key: Stamp = Stamp {}
+    /// Height in the pane where the next layout should leave the caret.
+    priv pin: Option<f32> = .None
+    pub rows: Vec<vault.edit.Row> = []
+    /// Whether each source line is inside a code fence or the frontmatter.
+    pub fenced: Vec<bool> = []
+    pub page: vault.page.Page = vault.page.Page {}
+    /// The board, when this tab shows a `.canvas` file.
+    pub canvas: Option<vault.canvas.Board> = .None
+    pub canvas_view: vault.canvas.View = vault.canvas.View {}
+    pub canvas_undo: Vec<str> = []
+    pub canvas_redo: Vec<str> = []
+    priv canvas_press_saved: str = ""
+    priv canvas_press_pushed: bool = false
+    pub words: u64 = 0
+    priv rows_key: Stamp = Stamp {}
+    priv page_key: Stamp = Stamp {}
+    /// Source offset to bring into view once laid out.
+    priv jump: Option<u64> = .None
+}
+
+pub enum Node {
+    Folder { path: str, depth: u64, open: bool }
+    Note { path: str, depth: u64 }
+    Canvas { path: str, depth: u64 }
+}
+
+pub struct Back { pub path: str, pub name: str, pub line: u32, pub text: str }
+
+pub struct State {
+    pub w: f32 = 1280.0
+    pub h: f32 = 800.0
+    pub root: str = ""
+    pub loading: bool = false
+    pub ix: vault.index.Index = vault.index.build([], [])
+    /// Grows whenever `ix` changes.
+    pub ix_rev: u64 = 1
+    pub index_ms: f64 = 0.0
+    pub search_ms: Option<f64> = .None
+    pub ram_mb: u64 = 0
+    pub now: Option<std.time.DateTime> = .None
+    pub month: Option<std.time.DateTime> = .None
+    pub date_key: str = ""
+    pub skipped: u64 = 0
+    pub tabs: Vec<Tab> = []
+    pub active: u64 = 0
+    pub side: Side = .Files
+    pub side_open: bool = true
+    pub info_open: bool = true
+    pub chat: vault.chat.Panel = vault.chat.Panel.new()
+    pub opened: std.Set<str> = std.Set.new()
+    pub filter: Option<str> = .None
+    pub tree: Vec<Node> = []
+    pub tree_y: f32 = 0.0
+    pub backs: Vec<Back> = []
+    pub backs_y: f32 = 0.0
+    pub query_rows: Option<vault.dql.Results> = .None
+    pub palette: Option<str> = .None
+    pub results: vault.search.Results = vault.search.Results {}
+    pub sel: u64 = 0
+    pub find: Option<Find> = .None
+    pub dialog: Dialog = .None
+    pub note: str = ""
+    pub note_bad: bool = false
+    pub drag: bool = false
+    /// Width of one editor column, measured from the font.
+    pub cell: f32 = 7.7
+    pub jobs: Vec<Job> = []
+    pub past: Vec<str> = []
+    pub past_at: u64 = 0
+    /// Give the editor the keyboard once it is on screen.
+    pub grab: bool = false
+    /// The window may close.
+    pub done: bool = false
+    /// The graph takes the place of the note while it is open.
+    pub graph: Option<vault.graph.Graph> = .None
+    /// The list of tasks, while it takes the place of the note.
+    pub tasks: Option<vault.tasks.Board> = .None
+    /// Daily note and template settings of the vault.
+    pub setup: vault.daily.Setup = vault.daily.Setup {}
+    /// The palette lists templates to insert instead of notes to open.
+    pub inserting: bool = false
+    /// The palette lists commands instead of notes.
+    pub commanding: bool = false
+    /// What is picked in the palette opens in a new tab.
+    pub fresh: bool = false
+    /// Notes whose tabs were closed, the last one at the end.
+    pub closed: Vec<str> = []
+    pub editorial: bool = false
+    pub light: bool = false
+    /// The line above the status bar asks for a star on GitHub.
+    pub star: bool = false
+    /// The shape the mouse pointer should have.
+    pub pointer: u8 = 0
+    /// A canvas interaction changed what is on screen.
+    pub canvas_dirty: bool = false
+    /// The picture shown large, by the slot it was uploaded to.
+    pub zoomed: Option<u64> = .None
+    /// How far down each note was read, so it opens there again. The last one left is at the end.
+    pub places: Vec<(str, f32)> = []
+    /// The note in front and how far down it is, until another takes its place.
+    priv reading: str = ""
+    priv reading_y: f32 = 0.0
+    /// Keys are named the way a Mac names them.
+    pub mac: bool = false
+    pub actions: Vec<Action> = []
+    pub menu: str = ""
+    priv options: Vec<Action> = []
+    priv menu_path: str = ""
+    pub plugins: Vec<vault.plugins.Plugin> = []
+    /// Open while a `[[` link is being typed.
+    pub suggest: Option<vault.suggest.Suggest> = .None
+    /// Picture files of the vault.
+    pub files: Vec<str> = []
+    /// Canvas files of the vault, sorted by path.
+    pub canvases: Vec<str> = []
+    pub pictures: Vec<Picture> = []
+    /// Grows whenever a picture is ready or thrown away.
+    pub pic_rev: u64 = 0
+    /// Window images nothing points at any more.
+    pub dropped: Vec<u64> = []
+    priv tree_key: Listed = Listed {}
+    priv folds: u64 = 0
+    priv backs_key: Listed = Listed {}
+    /// Bring the caret back into view after the next layout.
+    priv reveal: bool = false
+}
+
+pub fn State.new() -> State { State {} }
+
+/// Sizes of the panes for the current window.
+@derive(Copy)
+pub struct Panes { pub side: f32, pub info: f32, pub body: f32, pub edit: f32, pub read: f32, pub h: f32 }
+
+pub fn State.panes(s: State) -> Panes {
+    let canvas = !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_)
+    let side = if s.side_open && (!s.chat.open || s.w >= 1060.0) { SIDE_W } else { 0.0 }
+    let info = if s.chat.open { std.num.max(320.0, std.num.min(376.0, s.w - 400.0)) } else if s.info_open && s.w > 900.0 && !s.tabs.is_empty() && s.graph is .None && s.tasks is .None && !canvas { INFO_W } else { 0.0 }
+    let body = std.num.max(s.w - side - info, 160.0)
+    let mode: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
+    let find: f32 = match s.find { .Some(f) => if f.swap is .Some(_) { FIND_H * 2.0 } else { FIND_H }, .None => 0.0 }
+    let h = std.num.max(s.h - TABS_H - BAR_H - s.foot_h() - find, 60.0)
+    match mode {
+        .Read => Panes { side, info, body, edit: 0.0, read: body, h }
+        .Write => Panes { side, info, body, edit: body, read: 0.0, h }
+        .Split => Panes { side, info, body, edit: (body / 2.0).floor(), read: body - (body / 2.0).floor(), h }
+    }
+}
+
+/// Whether the line that asks for a star is on screen. The welcome screen goes without it.
+pub fn State.asks_star(s: State) -> bool { s.star && !s.root.is_empty() }
+
+/// Height of everything under the panes.
+pub fn State.foot_h(s: State) -> f32 { if s.asks_star() { STATUS_H + STAR_H } else { STATUS_H } }
+
+/// Width and height of the pane the graph fills.
+pub fn State.graph_size(s: State) -> (f32, f32) {
+    (s.panes().body, std.num.max(s.h - TABS_H - s.foot_h(), 60.0))
+}
+
+/// Moves the layout on by one step. Returns whether there is a new frame to draw.
+pub fn State.animate(mut s: State) -> bool {
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.graph, .None)
+    let moved = false
+    if move open is .Some(g) {
+        if !g.settled() { g.step(); g.frame(w, h); moved = true }
+        s.graph = .Some(move g)
+    }
+    moved
+}
+
+priv fn State.toggle_graph(mut s: State) {
+    if s.graph is .Some(_) { s.graph = .None; return }
+    if s.root.is_empty() || !(s.dialog is .None) { return }
+    s.palette = .None
+    s.tasks = .None
+    let g = vault.graph.Graph.build(s.ix, s.ix_rev)
+    s.graph = .Some(move g)
+    let (w, h) = s.graph_size()
+    s.frame_graph(w, h)
+}
+
+priv fn State.toggle_tasks(mut s: State) {
+    if s.tasks is .Some(_) { s.tasks = .None; return }
+    if s.root.is_empty() || !(s.dialog is .None) { return }
+    s.autosave()
+    s.palette = .None
+    s.graph = .None
+    s.tasks = .Some(vault.tasks.Board {})
+}
+
+/// Follows the index while the list of tasks is up.
+priv fn State.sync_tasks(mut s: State) -> bool {
+    let open = std.mem.replace(mut s.tasks, .None)
+    if move open is .Some(b) {
+        let stale = b.rev != s.ix_rev
+        if stale { b.read(s.ix); b.rev = s.ix_rev }
+        b.y = clamp(b.y, b.rows.len().to_f32() * TASK_H + 16.0 - s.tasks_view_h())
+        s.tasks = .Some(move b)
+        return stale
+    }
+    false
+}
+
+pub fn State.tasks_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - s.foot_h() - BAR_H, 60.0) }
+
+priv fn State.show_done(mut s: State) {
+    let open = std.mem.replace(mut s.tasks, .None)
+    if move open is .Some(b) {
+        b.all = !b.all
+        b.kept.clear()
+        b.rev = 0
+        s.tasks = .Some(move b)
+    }
+}
+
+/// A box ticked in the list.
+priv fn State.tick_task(mut s: State, at: u64) {
+    let open = std.mem.replace(mut s.tasks, .None)
+    if move open is .Some(b) {
+        if at < b.rows.len() && !b.rows[at].head {
+            let path: str = b.rows[at].path.clone()
+            let line = b.rows[at].line
+            b.kept.push((path.clone(), line))
+            s.jobs.push(.Tick { path: move path, line, text: b.rows[at].text.clone(), done: !b.rows[at].done })
+        }
+        s.tasks = .Some(move b)
+    }
+}
+
+/// Opens the note of row `at`, on the line of the task.
+priv fn State.open_task(mut s: State, at: u64) {
+    let found: Option<(str, Option<u32>)> = if s.tasks is .Some(b) && at < b.rows.len() {
+        .Some((b.rows[at].path.clone(), if b.rows[at].head { .None } else { .Some(b.rows[at].line) }))
+    } else { .None }
+    if found is .Some((path, line)) { s.open(path, false, line, true) }
+}
+
+/// Ticks or clears the box at `at`, leaving the caret where it was.
+pub fn Tab.flip(mut t: Tab, at: u64) {
+    let caret = t.buf.caret
+    let b = t.buf.text.byte(at + 1)
+    t.buf.replace(at + 1, at + 2, if b == ' ' { "x" } else { " " })
+    t.buf.place(caret, false)
+    t.touch()
+}
+
+priv fn State.frame_graph(mut s: State, w: f32, h: f32) {
+    let open = std.mem.replace(mut s.graph, .None)
+    if move open is .Some(g) { g.frame(w, h); s.graph = .Some(move g) }
+}
+
+/// One pointer event over the graph. A click on a point opens its note.
+priv fn State.touch_graph(mut s: State, m: Msg) {
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.graph, .None)
+    if move open is .Some(g) {
+        let picked = vault.graph.NONE
+        match m {
+            .GraphPress { x, y } => g.press(x, y)
+            .GraphMove { x, y } => g.move_to(x, y, w, h)
+            .GraphRelease { x, y } => picked = g.release(x, y, w, h)
+            .GraphWheel { x, y, by } => g.wheel(x, y, w, h, by)
+            _ => {}
+        }
+        s.graph = .Some(move g)
+        if picked != vault.graph.NONE && picked.to_u64() < s.ix.len() {
+            let path = s.ix.notes[picked.to_u64()].path.clone()
+            s.open(path, false, .None, true)
+        }
+    }
+}
+
+/// Keeps the canvas JSON before a mutation so Ctrl+Z can restore it.
+pub const CANVAS_UNDO_MAX: u64 = 50
+
+pub fn Tab.remember_canvas(mut t: Tab, move text: str) {
+    t.canvas_undo.push(move text)
+    if t.canvas_undo.len() > CANVAS_UNDO_MAX {
+        let _ = t.canvas_undo.remove(0) catch { NotFound {} => return }
+    }
+    t.canvas_redo.clear()
+}
+
+/// The zoom at which the image under the pointer (or the only selected image) is 1:1
+/// with its native pixel dimensions.
+pub fn canvas_native_zoom(s: State, tab: u64, b: vault.canvas.Board, v: vault.canvas.View, x: f32, y: f32, w: f32, h: f32) -> Option<f32> {
+    let picked = if x >= 0.0 && y >= 0.0 && x < w && y < h { v.pick(b, x, y, w, h) } else { vault.canvas.NONE }
+    let at = vault.canvas.NONE
+    if picked != vault.canvas.NONE && b.nodes[picked.to_u64()].kind != .Group {
+        at = picked
+    } else if v.selected_count() == 1 {
+        for j in 0..b.nodes.len() {
+            if v.is_selected(j.to_u32()) { at = j.to_u32(); break }
+        }
+    }
+    if at == vault.canvas.NONE { return .None }
+    let n = b.nodes[at.to_u64()]
+    if n.kind != .File || !vault.path.is_picture(n.file) || n.width <= 0.0 { return .None }
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let path = vault.path.find_picture(s.files, folder, n.file)?
+    for p in s.pictures {
+        if p.path == path && p.w > 0.0 {
+            let zx = p.w / n.width
+            let z = if p.h > 0.0 && n.height > 0.0 { (zx + p.h / n.height) / 2.0 } else { zx }
+            if z > 0.0 { return .Some(std.num.max(std.num.min(z, vault.canvas.MAX_ZOOM), vault.canvas.MIN_ZOOM)) }
+        }
+    }
+    .None
+}
+
+/// The status-bar zoom label of the canvas in front, with `(1:1)` at native resolution.
+pub fn State.canvas_zoom_label(s: State) -> str {
+    if s.tabs.is_empty() || s.tabs[s.active].canvas is .None { return "" }
+    let i = s.active
+    let v = s.tabs[i].canvas_view
+    let pct = (v.zoom * 100.0).round().to_i64()
+    let text = "${pct}%"
+    let (w, h) = s.graph_size()
+    let b = s.tabs[i].canvas ?? vault.canvas.Board {}
+    let px = if v.pointer_inside { v.pointer_x } else { -1.0 }
+    let py = if v.pointer_inside { v.pointer_y } else { -1.0 }
+    if canvas_native_zoom(s, i, b, v, px, py, w, h) is .Some(target) {
+        if std.f32.abs(v.zoom - target) <= target * 0.001 { return "$text (1:1)" }
+    }
+    text
+}
+
+/// One pointer event over a canvas.
+priv fn State.touch_canvas(mut s: State, move m: Msg) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.tabs[i].canvas, .None)
+    if move open is .Some(b) {
+        let v = s.tabs[i].canvas_view
+        let mut_board = false
+        match m {
+            .CanvasPress { x, y, pan, shift } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+                v.press(b, x, y, w, h, pan, shift)
+                s.tabs[i].canvas_press_saved = s.tabs[i].saved.clone()
+                s.tabs[i].canvas_press_pushed = false
+            }
+            .CanvasMove { x, y } => {
+                mut_board = v.move_to(mut b, x, y, w, h)
+                if mut_board && !s.tabs[i].canvas_press_pushed {
+                    let snap = s.tabs[i].canvas_press_saved.clone()
+                    s.tabs[i].remember_canvas(move snap)
+                    s.tabs[i].canvas_press_pushed = true
+                }
+            }
+            .CanvasPointer { x, y } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+            }
+            .CanvasLeave => v.pointer_inside = false
+            .CanvasRelease { x, y } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+                let _ = v.release(b, x, y, w, h)
+            }
+            .CanvasDelete => {
+                if b.delete_selected(v) {
+                    let snap = s.tabs[i].saved.clone()
+                    s.tabs[i].remember_canvas(move snap)
+                    v.clear_selection()
+                    mut_board = true
+                }
+            }
+            .CanvasWheel { x, y, dx, dy, zoom } => {
+                v.pointer_inside = x >= 0.0 && y >= 0.0 && x < w && y < h
+                v.pointer_x = x
+                v.pointer_y = y
+                if zoom {
+                    let native = canvas_native_zoom(s, i, b, v, x, y, w, h)
+                    let (wx, wy) = v.world(x, y, w, h)
+                    let old = v.zoom
+                    v.wheel(x, y, w, h, dy)
+                    if native is .Some(target) {
+                        let now = v.zoom
+                        let crossed = (old < target && now > target) || (old > target && now < target)
+                        let near = std.f32.abs(now - target) <= target * 0.05
+                        if old != target && (crossed || near) {
+                            v.zoom = target
+                            v.cx = wx - (x - w / 2.0) / target
+                            v.cy = wy - (y - h / 2.0) / target
+                            v.fit = false
+                        }
+                    }
+                } else { v.scroll(dx, dy) }
+            }
+            _ => {}
+        }
+        s.pointer = ARROW
+        if v.pointer_inside {
+            let ax: i8 = 0
+            let ay: i8 = 0
+            if v.resize != vault.canvas.NONE {
+                ax = v.resize_x
+                ay = v.resize_y
+            } else if !v.panning {
+                let edge = v.edge_at(b, v.pointer_x, v.pointer_y, w, h)
+                ax = edge.0
+                ay = edge.1
+            }
+            if ax != 0 && ay != 0 {
+                s.pointer = if (ax < 0 && ay < 0) || (ax > 0 && ay > 0) { RESIZE_NWSE } else { RESIZE_NESW }
+            } else if ax != 0 { s.pointer = RESIZE_EW }
+            else if ay != 0 { s.pointer = RESIZE_NS }
+        }
+        s.tabs[i].canvas_view = move v
+        s.tabs[i].canvas = .Some(move b)
+        s.canvas_dirty = true
+        if mut_board { s.jobs.push(.CanvasSave { path: s.tabs[i].path.clone() }) }
+    }
+}
+
+/// Left edge and width of the text column in a preview `w` wide.
+pub fn column(w: f32) -> (f32, f32) {
+    let room = std.num.max(w - PAD_X * 2.0, 80.0)
+    let width = std.num.min(room, TEXT_MAX)
+    (std.num.max((w - width) / 2.0, 0.0).floor(), width)
+}
+
+pub fn Tab.edit_h(t: Tab) -> f32 {
+    (if t.mode == .Write { t.live.h } else { t.rows.len().to_f32() * ROW_H }) + PAD_TOP + PAD_END
+}
+
+/// The height of offset `at` in the editor.
+priv fn Tab.top_of(t: Tab, at: u64) -> f32 {
+    if t.mode == .Write { t.live.y_of(t.page, at) } else { vault.edit.row_of(t.rows, at).to_f32() * ROW_H }
+}
+
+/// How tall the row holding offset `at` is.
+priv fn Tab.row_h(t: Tab, at: u64) -> f32 {
+    if t.mode == .Write && t.live.point(at) is .Some((_x, _y, h)) { return h }
+    ROW_H
+}
+pub fn Tab.read_h(t: Tab) -> f32 { t.page.h + PAD_TOP + PAD_END }
+
+pub fn State.tree_view_h(s: State) -> f32 {
+    let chip = if s.filter is .Some(_) { 36.0 } else { 0.0 }
+    std.num.max(s.h - SIDE_HEAD_H - s.foot_h() - chip, 40.0)
+}
+
+/// Rows the sidebar list holds.
+pub fn State.tree_len(s: State) -> u64 { if s.side == .Tags && s.filter is .None { s.ix.tags.len() } else { s.tree.len() } }
+
+pub fn State.say(mut s: State, move text: str, bad: bool = false) {
+    s.note = move text
+    s.note_bad = bad
+}
+
+pub fn State.tab_of(s: State, path: str) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].path == path { return .Some(i) } }
+    .None
+}
+
+priv fn clamp(x: f32, most: f32) -> f32 { std.num.max(std.num.min(x, most), 0.0) }
+
+pub fn State.active_path(s: State) -> str { if s.tabs.is_empty() { "" } else { s.tabs[s.active].path.clone() } }
+
+priv fn State.visit(mut s: State, path: str) {
+    let at = s.past_at
+    if at < s.past.len() && s.past[at] == path { return }
+    // A new visit drops whatever Forward could still reach.
+    while s.past.len() > at + 1 { let _ = s.past.pop() catch { NotFound {} => break } }
+    s.past.push(path.clone())
+    if s.past.len() > 200 { let _ = s.past.remove(0) catch { NotFound {} => return } }
+    s.past_at = s.past.len() - 1
+}
+
+/// Shows `path`, reading it first unless a tab already has it.
+pub fn State.open(mut s: State, path: str, fresh: bool, line: Option<u32>, visit: bool) {
+    // What is being left is written first, so the tab can be reused.
+    s.autosave()
+    s.palette = .None
+    s.graph = .None
+    s.tasks = .None
+    s.reveal_in_tree(path)
+    if s.tab_of(path) is .Some(i) {
+        s.active = i
+        if line is .Some(n) { s.tabs[i].jump_to(n) }
+        if visit { s.visit(path) }
+        return
+    }
+    s.jobs.push(.Read { path: path.clone(), fresh, line, visit })
+}
+
+priv fn Tab.jump_to(mut t: Tab, line: u32) {
+    let at: u64 = 0
+    let n = t.buf.text.len()
+    for _ in 0..line.to_u64() {
+        at = std.bytes.find_byte(t.buf.text, at, n, '\n') + 1
+        if at > n { return }
+    }
+    t.jump = .Some(at)
+    t.buf.place(at, false)
+}
+
+/// A note arrived from disk.
+pub fn State.show(mut s: State, path: str, move d: vault.disk.Doc, fresh: bool, line: Option<u32>, visit: bool, mode: Option<Mode>) {
+    let keep: Mode = if s.tabs.is_empty() { .Read } else { s.tabs[s.active].mode }
+    let t = Tab {
+        path: path.clone(), buf: vault.edit.Buffer.new(d.text.clone()), saved: d.text.clone()
+        crlf: d.crlf, bom: d.bom, read_only: d.read_only, stamp: d.stamp, mode: mode ?? keep
+    }
+    if s.find is .Some(f) && f.path == path { s.find = .Some(Find { text: f.text.clone(), swap: f.swap.clone() }) }
+    if line is .None { t.read_y = s.place_of(path) }
+    if line is .Some(n) { t.jump_to(n) }
+    if s.tabs.is_empty() {
+        s.tabs.push(move t)
+        s.active = 0
+    } else if fresh || s.tabs[s.active].dirty {
+        s.active += 1
+        s.tabs.insert(s.active, move t) catch { NotFound {} => { s.active -= 1; return } }
+    } else { s.tabs[s.active] = move t }
+    if visit { s.visit(path) }
+}
+
+/// A canvas file arrived from disk.
+pub fn State.show_canvas(mut s: State, path: str, move board: vault.canvas.Board, fresh: bool, visit: bool) {
+    let (w, h) = s.graph_size()
+    let t = Tab { path: path.clone(), buf: vault.edit.Buffer.new(""), saved: "", mode: .Read, canvas: .Some(move board) }
+    let open = std.mem.replace(mut t.canvas, .None)
+    if move open is .Some(b) { t.canvas_view.frame(b, w, h); t.canvas = .Some(move b) }
+    if s.tabs.is_empty() {
+        s.tabs.push(move t)
+        s.active = 0
+    } else if fresh || s.tabs[s.active].dirty {
+        s.active += 1
+        s.tabs.insert(s.active, move t) catch { NotFound {} => { s.active -= 1; return } }
+    } else { s.tabs[s.active] = move t }
+    if visit { s.visit(path) }
+}
+
+/// The open tabs as text: one per line, its mode and its note. The one in front is in capitals.
+pub fn State.session(s: State) -> str {
+    let out = ""
+    for i in 0..s.tabs.len() {
+        let marks: (str, str) = match s.tabs[i].mode { .Read => ("r", "R"), .Write => ("w", "W"), .Split => ("s", "S") }
+        out.push(if i == s.active { marks.1 } else { marks.0 })
+        out.push("\t${s.tabs[i].path}\n")
+        if s.tabs[i].canvas is .Some(_) {
+            let camera = s.tabs[i].canvas_view
+            if !camera.fit {
+                out.push("@camera\t{\"cx\":${camera.cx},\"cy\":${camera.cy},\"zoom\":${camera.zoom}}\n")
+            }
+        }
+    }
+    for (path, y) in s.places {
+        if s.tab_of(path) is .None { out.push("@\t${y.to_u64()}\t$path\n") }
+    }
+    for tab in s.tabs { if tab.read_y > 0.0 { out.push("@\t${tab.read_y.to_u64()}\t${tab.path}\n") } }
+    out.push(if s.side_open { "@side\topen\n" } else { "@side\tclosed\n" })
+    out
+}
+
+/// Puts tab `at` in front.
+pub fn State.front(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    s.active = at
+    let path = s.tabs[at].path.clone()
+    s.reveal_in_tree(path)
+    s.visit(path)
+}
+
+/// Opens every folder above `path` so its row can show.
+priv fn State.reveal_in_tree(mut s: State, path: str) {
+    let dir = vault.path.folder(path)
+    while !dir.is_empty() {
+        if s.opened.insert(dir.clone()) { s.folds += 1 }
+        dir = vault.path.folder(dir)
+    }
+}
+
+/// A vault finished loading: everything about the old one goes away.
+pub fn State.loaded(mut s: State, root: str, move got: vault.disk.Loaded) {
+    let same = s.root == root
+    s.loading = false
+    s.skipped = got.skipped.len()
+    s.index_ms = (got.list_ns + got.read_ns + got.link_ns).to_f64() / 1.0e6
+    s.ix = move got.index
+    s.ix_rev += 1
+    s.files = move got.pictures
+    s.canvases = move got.canvases
+    // Read pictures again: the files may have changed.
+    s.drop_pictures()
+    for i in 0..s.tabs.len() { if s.tabs[i].canvas is .Some(_) { s.want_canvas_pictures(i) } }
+    s.say(if s.skipped > 0 { "${s.skipped} files could not be read" } else { "" }, true)
+    if same { return }
+    s.chat.reset()
+    s.root = root.clone()
+    s.tabs.clear()
+    s.places.clear()
+    s.reading = ""
+    s.active = 0
+    s.closed.clear()
+    s.past.clear()
+    s.past_at = 0
+    s.opened = std.Set.new()
+    s.filter = .None
+    s.find = .None
+    s.dialog = .None
+    s.graph = .None
+    s.tasks = .None
+    s.tree_y = 0.0
+    if s.ix.len() == 0 {
+        if !s.canvases.is_empty() {
+            let path = s.canvases[0].clone()
+            s.open(path, false, .None, true)
+        }
+        return
+    }
+    let first: u64 = 0
+    for i in 0..s.ix.len() {
+        if s.ix.notes[i].path.contains("/") { continue }
+        let name: str = s.ix.notes[i].name_fold.clone()
+        if name == "home" || name == "index" || name == "readme" || name == "inicio" { first = i; break }
+    }
+    let path = s.ix.notes[first].path.clone()
+    s.open(path, false, .None, true)
+}
+
+pub fn State.drop_pictures(mut s: State) {
+    for p in s.pictures { if p.slot != 0 { s.dropped.push(p.slot) } }
+    s.pictures.clear()
+    s.pic_rev += 1
+}
+
+/// The uploaded picture a note in `folder` means by `name`.
+priv fn State.shot(s: State, folder: str, name: str) -> Option<vault.page.Shot> {
+    let path = vault.path.find_picture(s.files, folder, name)?
+    for p in s.pictures { if p.path == path && p.slot != 0 { return .Some(vault.page.Shot { slot: p.slot, w: p.w, h: p.h }) } }
+    .None
+}
+
+/// Queues the pictures of the note on screen that have not been read yet.
+priv fn State.want_pictures(mut s: State, tab: u64) {
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let names = s.tabs[tab].page.wanted.clone()
+    for name in names {
+        if vault.path.find_picture(s.files, folder, name) is .Some(path) {
+            let asked = false
+            for p in s.pictures { if p.path == path { asked = true } }
+            if asked { continue }
+            if s.pictures.len() >= PICTURES_KEPT { s.drop_pictures() }
+            s.pictures.push(Picture { path: path.clone() })
+            s.jobs.push(.Picture { path: move path })
+        }
+    }
+}
+
+/// Queues the pictures of the canvas on screen that have not been read yet. Visible
+/// pictures go first, so a newly pasted node still loads on a board with many images.
+pub fn State.want_canvas_pictures(mut s: State, tab: u64) {
+    let folder = vault.path.folder(s.tabs[tab].path)
+    let (w, h) = s.graph_size()
+    let v = s.tabs[tab].canvas_view
+    let open = std.mem.replace(mut s.tabs[tab].canvas, .None)
+    if move open is .Some(b) {
+        for pass in 0..2 {
+            for n in b.nodes {
+                if s.pictures.len() >= CANVAS_PICTURES_KEPT { break }
+                if n.kind != .File || !vault.path.is_picture(n.file) { continue }
+                if pass == 0 {
+                    let (sx0, sy0) = v.screen(n.x, n.y, w, h)
+                    let (sx1, sy1) = v.screen(n.x + n.width, n.y + n.height, w, h)
+                    if sx1 < 0.0 || sy1 < 0.0 || sx0 > w || sy0 > h { continue }
+                }
+                if vault.path.find_picture(s.files, folder, n.file) is .Some(path) {
+                    let asked = false
+                    for p in s.pictures { if p.path == path { asked = true } }
+                    if asked { continue }
+                    s.pictures.push(Picture { path: path.clone() })
+                    s.jobs.push(.Picture { path: move path })
+                }
+            }
+        }
+        s.tabs[tab].canvas = .Some(move b)
+    }
+}
+
+/// A picture was uploaded.
+pub fn State.picture_ready(mut s: State, path: str, slot: u64, w: f32, h: f32) {
+    for i in 0..s.pictures.len() {
+        if s.pictures[i].path == path {
+            s.pictures[i].slot = slot
+            s.pictures[i].w = w
+            s.pictures[i].h = h
+            s.pic_rev += 1
+            return
+        }
+    }
+    // Dropped while it was being read.
+    s.dropped.push(slot)
+}
+
+/// The note at `path` is gone from the vault.
+pub fn State.forget(mut s: State, path: str) {
+    if s.tab_of(path) is .Some(i) { s.close_tab(i) }
+    let k: u64 = 0
+    while k < s.past.len() {
+        if s.past[k] == path {
+            let _ = s.past.remove(k) catch { NotFound {} => break }
+            if s.past_at > 0 && s.past_at >= k { s.past_at -= 1 }
+        } else { k += 1 }
+    }
+    s.ix.drop(path)
+    s.ix_rev += 1
+}
+
+pub fn State.close_tab(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    if s.closed.len() >= 20 { let _ = s.closed.remove(0) catch { NotFound {} => return } }
+    s.closed.push(s.tabs[at].path.clone())
+    let _ = s.tabs.remove(at) catch { NotFound {} => return }
+    if s.active > at || s.active >= s.tabs.len() { s.active = if s.active > 0 { s.active - 1 } else { 0 } }
+}
+
+priv fn State.ask_close(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    if !s.tabs[at].dirty { s.close_tab(at) }
+    else if s.tabs[at].held { s.ask_unsaved(at) }
+    else {
+        let path = s.tabs[at].path.clone()
+        s.jobs.push(.Autosave { path: path.clone() })
+        s.jobs.push(.CloseSaved { path })
+    }
+}
+
+/// Asks what to do with text that is not on disk.
+pub fn State.ask_unsaved(mut s: State, at: u64) {
+    if at >= s.tabs.len() { return }
+    s.active = at
+    s.dialog = .Unsaved(.Some(s.tabs[at].path.clone()))
+}
+
+/// Queues a quiet save of every note with unwritten text that is not waiting for the user.
+pub fn State.autosave(mut s: State) {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].dirty && !s.tabs[i].held { s.jobs.push(.Autosave { path: s.tabs[i].path.clone() }) }
+        if s.tabs[i].canvas is .Some(_) { s.jobs.push(.CanvasSave { path: s.tabs[i].path.clone() }) }
+    }
+}
+
+/// Changes with every edit of a note waiting to be written, and is 0 when none is.
+pub fn State.unsaved_mark(s: State) -> u64 {
+    let mark: u64 = 0
+    for t in s.tabs { if t.dirty && !t.held { mark += t.buf.rev + 1 } }
+    mark
+}
+
+/// How long the text stays still before it is written.
+pub const QUIET_MS: u64 = 800
+
+/// Watches [[State.unsaved_mark]] and says when the typing has stopped.
+pub struct Quiet { pub seen: u64 = 0, pub since: u64 = 0 }
+
+pub fn Quiet.due(mut q: Quiet, mark: u64, now_ms: u64) -> bool {
+    if mark != q.seen {
+        q.seen = mark
+        q.since = now_ms
+        return false
+    }
+    mark != 0 && now_ms - q.since >= QUIET_MS
+}
+
+pub fn State.dirty_tabs(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.tabs { if t.dirty { n += 1 } }
+    n
+}
+
+pub fn State.chat_h(s: State) -> f32 { std.num.max(80.0, s.h - s.foot_h() - 176.0) }
+
+/// Keys of the fields the app focuses, as `vault.view` nests them.
+priv fn chat_id() -> ui.Id { ui.key("root").child("frame").child("main").child("chat").child("compose").child("message") }
+priv fn center_id() -> ui.Id { ui.key("root").child("frame").child("main").child("center") }
+priv fn editor_id() -> ui.Id { center_id().child("panes").child("editor") }
+priv fn find_id() -> ui.Id { center_id().child("find").child("text") }
+priv fn query_id() -> ui.Id { ui.key("root").child("palette").child("card").child("query") }
+priv fn name_id() -> ui.Id { ui.key("root").child("dialog").child("card").child("name") }
+
+/// Follows link `at` of the note on screen.
+priv fn State.follow(mut s: State, at: u32, fresh: bool) {
+    if s.tabs.is_empty() { return }
+    let t = s.active
+    let i = at.to_u64()
+    if i >= s.tabs[t].page.targets.len() { return }
+    match s.tabs[t].page.targets[i].clone() {
+        .Tag(name) => s.filter_by(name)
+        .Web(url) => s.jobs.push(.Url(url))
+        .Task(at) => s.toggle_task(at)
+        .Result(path) => s.open(path, fresh, .None, true)
+        .Tick { path, line, text, done } => s.jobs.push(.Tick { path, line, text, done })
+        .Note(name) => s.go(name, fresh)
+        .Anchor { name, part } => {
+            let from = s.ix.find_path(s.active_path()) ?? vault.index.NONE
+            let relative = name.starts_with("./") || name.starts_with("../")
+            let dest = if !relative && vault.path.is_markdown(name) { s.ix.find_path(name) } else { s.ix.resolve(name, from) }
+            if dest is .Some(id) {
+                let path = s.ix.notes[id.to_u64()].path.clone()
+                let source = if s.tab_of(path) is .Some(idx) { s.tabs[idx].buf.text.clone() } else { s.ix.notes[id.to_u64()].text.replace("\r\n", "\n") }
+                if vault.refs.locate(source, part) is .Some(span) {
+                    let line = std.bytes.count_byte(source[0..span.start], '\n').to_u32()
+                    s.open(path, fresh, .Some(line), true)
+                } else { s.say("Could not find $part", true) }
+            } else { s.say("Could not find $name", true) }
+        }
+    }
+}
+
+priv fn State.filter_by(mut s: State, move name: str) {
+    s.filter = .Some(move name)
+    s.side = .Tags
+    s.side_open = true
+    s.tree_y = 0.0
+}
+
+/// Opens the note `name` links to, or creates it when there is none.
+priv fn State.go(mut s: State, name: str, fresh: bool) {
+    let from = s.ix.find_path(s.active_path()) ?? vault.index.NONE
+    if s.ix.resolve(name, from) is .Some(id) {
+        let path = s.ix.notes[id.to_u64()].path.clone()
+        s.open(path, fresh, .None, true)
+        return
+    }
+    let target = if name.starts_with("./") || name.starts_with("../") {
+        vault.path.relative(vault.path.folder(s.active_path()), name) ?? ""
+    } else { name.clone() }
+    if vault.path.clean_note(target) is .Some(rel) { s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
+    else { s.say("\"$name\" is not a name a note can have", true) }
+}
+
+priv fn State.toggle_task(mut s: State, at: u64) {
+    let i = s.active
+    if s.tabs[i].read_only || at + 2 >= s.tabs[i].buf.text.len() { return }
+    let b = s.tabs[i].buf.text.byte(at + 1)
+    if s.tabs[i].buf.text.byte(at) != '[' || s.tabs[i].buf.text.byte(at + 2) != ']' { return }
+    s.tabs[i].buf.replace(at + 1, at + 2, if b == ' ' { "x" } else { " " })
+    s.tabs[i].touch()
+}
+
+/// Replaces the text with what is on disk now.
+pub fn Tab.take(mut t: Tab, move d: vault.disk.Doc) {
+    let at = std.num.min(t.buf.caret, d.text.len())
+    let rev = t.buf.rev
+    t.buf = vault.edit.Buffer.new(d.text.clone())
+    t.buf.rev = rev + 1
+    t.buf.place(at, false)
+    t.saved = d.text.clone()
+    t.dirty = false
+    t.held = false
+    t.crlf = d.crlf
+    t.bom = d.bom
+    t.read_only = d.read_only
+    t.stamp = d.stamp
+}
+
+pub fn State.paste(mut s: State, text: str) { s.edit(.Insert(text.clone())) }
+
+pub fn Tab.touch(mut t: Tab) { t.dirty = t.buf.text != t.saved }
+
+priv fn cols_for(s: State) -> u64 {
+    let room = s.panes().edit - PAD_X * 2.0
+    if room < s.cell * 8.0 { 8 } else { (room / s.cell).to_u64() }
+}
+
+priv fn Tab.rewrap(mut t: Tab, cols: u64) {
+    let key = Stamp { rev: t.buf.rev + 1, with: cols }
+    if t.rows_key == key { return }
+    if t.rows_key.rev != key.rev || t.fenced.is_empty() { t.fenced = fences(t.buf.text) }
+    t.rows = vault.edit.wrap(t.buf.text, cols)
+    t.rows_key = key
+}
+
+pub fn fences(text: str) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let head = vault.scan.body_start(text)
+    let at: u64 = 0
+    let fence = vault.scan.Fence {}
+    let n = text.len()
+    loop {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        out.push(at < head || fence.consume(text, at, end))
+        if end >= n { break }
+        at = end + 1
+    }
+    out
+}
+
+/// The text offset under a point of the editor pane.
+priv fn Tab.offset_at(t: Tab, x: f32, y: f32, cell: f32) -> u64 {
+    if t.rows.is_empty() { return 0 }
+    let down = (y + t.edit_y - PAD_TOP) / ROW_H
+    if down < 0.0 { return 0 }
+    let r = down.to_u64()
+    if r >= t.rows.len() { return t.buf.text.len() }
+    let col = std.num.max((x - PAD_X) / cell + 0.5, 0.0).to_u64()
+    vault.edit.at_col(t.buf.text, t.rows[r].start, t.rows[r].end, col)
+}
+
+/// Looks at what is being typed: a `[[` still open offers notes, `![[` offers pictures.
+priv fn State.resuggest(mut s: State) {
+    s.suggest = .None
+    let i = s.active
+    if s.tabs[i].buf.has_selection() { return }
+    let caret = s.tabs[i].buf.caret
+    let from = vault.suggest.open_at(s.tabs[i].buf.text, caret) ?? return
+    if s.tabs[i].in_code(from) { return }
+    let query: str = s.tabs[i].buf.text[from..caret].clone()
+    let path = s.active_path()
+    let notes = vault.suggest.notes(s.ix, query, s.past, s.ix.find_path(path) ?? vault.index.NONE)
+    let items = if from >= 3 && s.tabs[i].buf.text.byte(from - 3) == '!' {
+        vault.suggest.embeds(s.files, query, move notes)
+    } else { move notes }
+    if !items.is_empty() { s.suggest = .Some(vault.suggest.Suggest { path: move path, caret, from, items: move items }) }
+}
+
+/// A point of the editor pane, as the formatted editor counts it.
+priv fn State.live_hit(s: State, x: f32, y: f32) -> (u64, Option<u64>) {
+    let i = s.active
+    let (left, _w) = column(s.panes().edit)
+    vault.live.hit(s.tabs[i].buf.text, s.tabs[i].live, s.tabs[i].page, s.tabs[i].fenced, x - left, y + s.tabs[i].edit_y - PAD_TOP)
+}
+
+/// A press in the formatted editor. The layout holds still until the button is let go, so what
+/// is under the pointer does not move while dragging.
+priv fn State.live_press(mut s: State, x: f32, y: f32, clicks: u32, extend: bool) {
+    let i = s.active
+    let (at, shown) = s.live_hit(x, y)
+    if clicks == 2 { s.tabs[i].buf.select_word(at) }
+    else if clicks >= 3 { s.tabs[i].buf.select_line(at) }
+    else { s.tabs[i].buf.place(at, extend); s.drag = true }
+    s.tabs[i].picked = if shown is .Some(po) && clicks < 2 { (po, po) } else { (0, 0) }
+    // Formatted text turns into Markdown: keep the clicked line where the pointer is.
+    s.tabs[i].pin = if shown is .Some(_) { .Some(y) } else { .None }
+    s.reveal = false
+}
+
+priv fn State.live_drag(mut s: State, x: f32, y: f32) {
+    let i = s.active
+    let (at, shown) = s.live_hit(x, y)
+    s.tabs[i].buf.place(at, true)
+    if shown is .Some(po) && s.tabs[i].picked.1 != 0 { s.tabs[i].picked = (s.tabs[i].picked.0, po) }
+    s.tabs[i].pin = .None
+    s.reveal = false
+}
+
+/// The picked range of the reading view, in order.
+pub fn Tab.picked_range(t: Tab) -> (u64, u64) {
+    (std.num.min(t.picked.0, t.picked.1), std.num.max(t.picked.0, t.picked.1))
+}
+
+priv fn State.read_press(mut s: State, x: f32, y: f32, clicks: u32, extend: bool) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let at = vault.select.offset_at(s.tabs[i].page, x, y)
+    s.tabs[i].picking = clicks < 2
+    if clicks == 2 { s.tabs[i].picked = vault.select.word(s.tabs[i].page, at) }
+    else if clicks >= 3 { s.tabs[i].picked = vault.select.block(s.tabs[i].page, at) }
+    else if extend { s.tabs[i].picked = (s.tabs[i].picked.0, at) }
+    else { s.tabs[i].picked = (at, at) }
+    // One selection at a time: Ctrl+C has to mean one thing.
+    let caret = s.tabs[i].buf.caret
+    s.tabs[i].buf.place(caret, false)
+}
+
+priv fn State.read_drag(mut s: State, x: f32, y: f32, past: f32) {
+    if s.tabs.is_empty() || !s.tabs[s.active].picking { return }
+    let i = s.active
+    let at = vault.select.offset_at(s.tabs[i].page, x, y)
+    s.tabs[i].picked = (s.tabs[i].picked.0, at)
+    if past != 0.0 { s.scroll(.Read, std.num.max(std.num.min(past, 60.0), -60.0)) }
+}
+
+/// What is picked in the reading view, as it would be pasted.
+pub fn State.picked_text(s: State) -> str {
+    if s.tabs.is_empty() { return "" }
+    let (a, z) = s.tabs[s.active].picked_range()
+    if a == z { "" } else { vault.select.plain(s.tabs[s.active].page, a, z) }
+}
+
+priv fn State.copy_picked(mut s: State) {
+    let text = s.picked_text()
+    if !text.is_empty() { s.jobs.push(.Copy(move text)) }
+}
+
+/// Writes offer `at` over what was typed and closes the link.
+priv fn State.accept(mut s: State, at: u64) {
+    let open = std.mem.replace(mut s.suggest, .None)
+    if move open is .Some(g) {
+        let at = if at == u64.MAX { g.sel } else { at }
+        if s.tabs.is_empty() || at >= g.items.len() { return }
+        let i = s.active
+        if g.path != s.tabs[i].path || g.caret != s.tabs[i].buf.caret { return }
+        let link: str = g.items[at].link.clone()
+        let (end, closed) = vault.suggest.close_of(s.tabs[i].buf.text, g.caret)
+        if closed {
+            s.tabs[i].buf.replace(g.from, end, link)
+            s.tabs[i].buf.place(g.from + link.len() + 2, false)
+        } else {
+            s.tabs[i].buf.replace(g.from, end, "$link]]")
+        }
+        s.tabs[i].touch()
+        let cols = cols_for(s)
+        s.tabs[i].rewrap(cols)
+        s.reveal = true
+    }
+}
+
+/// Whether `at` sits inside a code block.
+priv fn Tab.in_code(t: Tab, at: u64) -> bool {
+    let line: u64 = 0
+    let head = vault.scan.body_start(t.buf.text)
+    if at < head { return false }
+    for i in 0..at { if t.buf.text.byte(i) == '\n' { line += 1 } }
+    line < t.fenced.len() && t.fenced[line]
+}
+
+priv fn State.edit(mut s: State, move op: Op) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    if s.tabs[i].canvas is .Some(_) { return }
+    let cell = s.cell
+    let cols = cols_for(s)
+    if s.tabs[i].mode == .Read { return }
+    s.tabs[i].rewrap(cols)
+    let rev = s.tabs[i].buf.rev
+    let page_rows = std.num.max((s.panes().h / ROW_H).to_i64() - 2, 1)
+    s.reveal = true
+    let typing = match op { .Insert(_) | .Backspace(_) | .Delete(_) => true, _ => false }
+    let release = match op { .Release => true, _ => false }
+    let writes = match op {
+        .Insert(_) | .Newline | .Backspace(_) | .Delete(_) | .Indent(_) | .Undo | .Redo | .Cut | .Paste | .Mark(_) | .Task => true
+        _ => false
+    }
+    if writes && s.tabs[i].read_only {
+        s.say("This file is not UTF-8 text, so it opens read-only", true)
+        return
+    }
+    match move op {
+        .Go { motion, extend } => {
+            let m: vault.edit.Motion = match motion { .Page(r) => .Page(r * page_rows), _ => motion }
+            if s.tabs[i].mode == .Write && s.tabs[i].live_key.rev == s.tabs[i].buf.rev + 1 {
+                let rows = std.mem.replace(mut s.tabs[i].live.nav, [])
+                s.tabs[i].buf.move_caret(m, extend, rows)
+                s.tabs[i].live.nav = move rows
+            } else {
+                let rows = std.mem.replace(mut s.tabs[i].rows, [])
+                s.tabs[i].buf.move_caret(m, extend, rows)
+                s.tabs[i].rows = move rows
+            }
+        }
+        .All => { s.tabs[i].buf.select_all(); s.reveal = false }
+        .Copy => if s.tabs[i].buf.has_selection() { s.jobs.push(.Copy(s.tabs[i].buf.selected())) } else { s.copy_picked() }
+        .Press { x, y, clicks, extend } => if s.tabs[i].mode == .Write { s.live_press(x, y, clicks, extend) } else {
+            s.tabs[i].picked = (0, 0)
+            let at = s.tabs[i].offset_at(x, y, cell)
+            if clicks == 2 { s.tabs[i].buf.select_word(at) }
+            else if clicks >= 3 { s.tabs[i].buf.select_line(at) }
+            else { s.tabs[i].buf.place(at, extend); s.drag = true }
+            s.reveal = false
+        }
+        .Drag { x, y } => if s.drag {
+            if s.tabs[i].mode == .Write { s.live_drag(x, y) } else {
+                let at = s.tabs[i].offset_at(x, y, cell)
+                s.tabs[i].buf.place(at, true)
+            }
+        }
+        .Release => { s.drag = false; s.reveal = false; if s.tabs[i].mode == .Write { s.tabs[i].picked = (0, 0) } }
+        .Insert(text) => s.tabs[i].buf.insert(text.replace("\r\n", "\n"))
+        .Newline => s.tabs[i].buf.newline()
+        .Backspace(word) => s.tabs[i].buf.backspace(word)
+        .Delete(word) => s.tabs[i].buf.delete(word)
+        .Indent(out) => s.tabs[i].buf.indent(out)
+        .Undo => { let _ = s.tabs[i].buf.undo_step() }
+        .Redo => { let _ = s.tabs[i].buf.redo_step() }
+        .Cut => if s.tabs[i].buf.has_selection() {
+            s.jobs.push(.Copy(s.tabs[i].buf.selected()))
+            s.tabs[i].buf.insert("")
+        }
+        .Paste => s.jobs.push(.Paste)
+        .Mark(mark) => s.tabs[i].buf.toggle_mark(mark)
+        .Task => s.tabs[i].buf.toggle_task()
+    }
+    if s.tabs[i].buf.rev != rev {
+        s.tabs[i].touch()
+        s.tabs[i].rewrap(cols)
+        if s.note_bad { s.say("") }
+    }
+    if typing && s.tabs[i].buf.rev != rev { s.resuggest() } else if !release { s.suggest = .None }
+}
+
+priv fn State.scroll(mut s: State, area: Area, by: f32) {
+    let p = s.panes()
+    match area {
+        .Tree => s.tree_y = clamp(s.tree_y + by, s.tree_len().to_f32() * TREE_H + 12.0 - s.tree_view_h())
+        .Chat => s.chat.active.y = clamp(s.chat.active.y + by, s.chat.active.height() - s.chat_h())
+        .Backs => s.backs_y = clamp(s.backs_y + by, s.backs.len().to_f32() * BACK_H + 12.0 - s.backs_view_h())
+        .Tasks => {
+            let view = s.tasks_view_h()
+            let open = std.mem.replace(mut s.tasks, .None)
+            if move open is .Some(b) {
+                b.y = clamp(b.y + by, b.rows.len().to_f32() * TASK_H + 16.0 - view)
+                s.tasks = .Some(move b)
+            }
+        }
+        .Edit => if !s.tabs.is_empty() {
+            let i = s.active
+            s.tabs[i].edit_y = clamp(s.tabs[i].edit_y + by, s.tabs[i].edit_h() - p.h)
+            s.follow_editor()
+        }
+        .Read => if !s.tabs.is_empty() {
+            let i = s.active
+            s.tabs[i].read_y = clamp(s.tabs[i].read_y + by, s.tabs[i].read_h() - p.h)
+        }
+    }
+}
+
+/// Tags of the note on screen, shown under its backlinks.
+pub fn State.note_tags(s: State) -> Vec<str> {
+    if s.tabs.is_empty() { return [] }
+    if s.ix.find_path(s.tabs[s.active].path) is .Some(id) { s.ix.notes[id.to_u64()].tags.clone() } else { [] }
+}
+
+pub fn State.tags_h(s: State) -> f32 {
+    let n = s.note_tags().len()
+    if n == 0 { 84.0 } else { 52.0 + std.num.min(n, 6).to_f32() * 32.0 }
+}
+
+pub fn State.backs_view_h(s: State) -> f32 { std.num.max(s.h - TABS_H - s.foot_h() - INFO_HEAD_H - s.tags_h(), 60.0) }
+
+/// Keeps the preview beside the editor on the same paragraph.
+priv fn State.follow_editor(mut s: State) {
+    let i = s.active
+    if s.tabs[i].mode != .Split || s.tabs[i].rows.is_empty() { return }
+    let p = s.panes()
+    if s.tabs[i].edit_y <= 0.0 { s.tabs[i].read_y = 0.0; return }
+    let r = std.num.min((s.tabs[i].edit_y / ROW_H).to_u64(), s.tabs[i].rows.len() - 1)
+    let y = s.tabs[i].page.y_of(s.tabs[i].rows[r].start)
+    s.tabs[i].read_y = clamp(y, s.tabs[i].read_h() - p.h)
+}
+
+priv fn State.leave_overlay(mut s: State) -> bool {
+    if s.month is .Some(_) { s.month = .None; return true }
+    if s.zoomed is .Some(_) { s.zoomed = .None; return true }
+    if s.suggest is .Some(_) { s.suggest = .None; return true }
+    if !(s.dialog is .None) { s.dialog = .None; return true }
+    if s.palette is .Some(_) { s.palette = .None; return true }
+    if s.find is .Some(_) { s.find = .None; return true }
+    if s.graph is .Some(_) { s.graph = .None; return true }
+    if s.tasks is .Some(_) { s.tasks = .None; return true }
+    if !s.tabs.is_empty() && !s.picked_text().is_empty() {
+        let i = s.active
+        s.tabs[i].picked = (0, 0)
+        return true
+    }
+    false
+}
+
+priv fn State.set_mode(mut s: State, mode: Mode) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    if s.tabs[i].canvas is .Some(_) { return }
+    let was = s.tabs[i].mode
+    if was == mode { return }
+    // Stay on the same paragraph across the switch.
+    let at: u64 = if was == .Read {
+        if s.tabs[i].page.lines.is_empty() { 0 } else {
+            let k = s.tabs[i].page.line_at(s.tabs[i].read_y)
+            s.tabs[i].page.lines[k].src
+        }
+    } else if was == .Write && !s.tabs[i].page.lines.is_empty() {
+        let y = std.num.max(s.tabs[i].edit_y - PAD_TOP, 0.0)
+        let n = s.tabs[i].live.rows.len()
+        // Below the Markdown the page sits `dy` lower than it does when read.
+        let under = n > 0 && y >= s.tabs[i].live.rows[n - 1].y
+        let k = s.tabs[i].page.line_at(if under { std.num.max(y - s.tabs[i].live.dy, 0.0) } else { y })
+        s.tabs[i].page.lines[k].src
+    } else if s.tabs[i].rows.is_empty() { 0 } else {
+        let k = std.num.min((s.tabs[i].edit_y / ROW_H).to_u64(), s.tabs[i].rows.len() - 1)
+        s.tabs[i].rows[k].start
+    }
+    s.tabs[i].mode = mode
+    if at > 0 { s.tabs[i].jump = .Some(at) }
+    if was == .Read && at > 0 { s.tabs[i].buf.place(at, false) }
+}
+
+priv fn State.focus_editor(s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.tabs.is_empty() && s.tabs[s.active].mode != .Read { cmds.focus(editor_id()) }
+}
+
+pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Anything that is not typing, looking or saving takes the list away.
+    match m {
+        .Edit(_) | .Idle | .Window { w: _, h: _ } | .Scroll { area: _, by: _ } | .ScrollTo { area: _, part: _ }
+        | .SuggestStep(_) | .SuggestPick(_) | .Refresh | .Save | .Escape | .Pointer(_) => {}
+        _ => s.suggest = .None
+    }
+    match move m {
+        .Window { w, h } => { s.w = w; s.h = h }
+        .Idle => {}
+        .Grab => s.focus_editor(mut cmds)
+        .Close => { s.autosave(); s.jobs.push(.Quit) }
+        .PickFolder => { s.autosave(); s.jobs.push(.PickFolder) }
+        .OpenVault(root) => { s.loading = true; s.jobs.push(.Load(root)) }
+        .Rescan => if !s.root.is_empty() { s.loading = true; s.jobs.push(.Load(s.root.clone())) }
+        .Open { path, fresh, line } => s.open(path, fresh, line, true)
+        .CopyBlock(at) => if !s.tabs.is_empty() && at < s.tabs[s.active].page.blocks.len() {
+            s.jobs.push(.Copy(s.tabs[s.active].page.blocks[at].clone()))
+            s.say("Block copied")
+        }
+        .Link { at, fresh } => {
+            s.follow(at, fresh)
+            // Ticking a task from the editor leaves the keyboard there.
+            if !s.tabs.is_empty() && s.tabs[s.active].mode == .Write { s.focus_editor(mut cmds) }
+        }
+        .Tab(at) => if at < s.tabs.len() {
+            s.autosave()
+            s.graph = .None
+            s.tasks = .None
+            s.active = at
+            let path = s.tabs[at].path.clone()
+            s.reveal_in_tree(path)
+            s.visit(path)
+        }
+        .CloseTab(at) => s.ask_close(at)
+        .CloseActive => s.ask_close(s.active)
+        .NextTab(back) => if s.tabs.len() > 1 {
+            s.autosave()
+            let n = s.tabs.len()
+            s.active = if back { (s.active + n - 1) % n } else { (s.active + 1) % n }
+            let path = s.tabs[s.active].path.clone()
+            s.visit(path)
+        }
+        .Back => if s.past_at > 0 {
+            s.past_at -= 1
+            let path = s.past[s.past_at].clone()
+            s.open(path, false, .None, false)
+        }
+        .Forward => if s.past_at + 1 < s.past.len() {
+            s.past_at += 1
+            let path = s.past[s.past_at].clone()
+            s.open(path, false, .None, false)
+        }
+        .SetMode(mode) => { s.set_mode(mode); s.focus_editor(mut cmds) }
+        .ToggleMode => if !s.tabs.is_empty() {
+            s.set_mode(if s.tabs[s.active].mode == .Read { .Write } else { .Read })
+            s.focus_editor(mut cmds)
+        }
+        .Save => if !s.tabs.is_empty() {
+            let i = s.active
+            if s.tabs[i].dirty { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) }
+        }
+        .ToggleSide => if s.chat.open && s.w < 1060.0 {
+            s.chat.open = false
+            s.side_open = true
+        } else { s.side_open = !s.side_open }
+        .ToggleInfo => {
+            if s.chat.open { s.chat.open = false; s.info_open = true } else { s.info_open = !s.info_open }
+        }
+        .ToggleChat => if s.dialog is .None && s.palette is .None && !s.root.is_empty() {
+            s.chat.open = !s.chat.open
+            if s.chat.open { s.grab = false; cmds.focus(chat_id()) } else { s.focus_editor(mut cmds) }
+        }
+        .ChatProvider(grok) => { s.chat.choose(grok); cmds.focus(chat_id()) }
+        .ChatDraft(text) => if s.chat.open && !s.chat.waiting { s.chat.active.draft = text; s.chat.active.error = "" }
+        .ChatAttach(selection) => if !s.tabs.is_empty() && !s.chat.waiting {
+            let i = s.active
+            let path = s.active_path()
+            if selection {
+                let text = if s.tabs[i].mode != .Read && s.tabs[i].buf.has_selection() { s.tabs[i].buf.selected() } else { s.picked_text() }
+                s.chat.attach("Selection from $path", text)
+                if text.is_empty() { s.chat.active.error = "Select some text in the note first." }
+            } else { s.chat.attach(path, s.tabs[i].buf.text) }
+            cmds.focus(chat_id())
+        }
+        .ChatDetach => { s.chat.attach("", ""); cmds.focus(chat_id()) }
+        .ChatSend => s.chat.submit()
+        .ChatStop => { s.chat.stop(); cmds.focus(chat_id()) }
+        .ChatNew => { s.chat.clear(); cmds.focus(chat_id()) }
+        .ChatCopy(at) => if at < s.chat.active.history.len() && at % 2 == 1 {
+            s.jobs.push(.Copy(s.chat.active.history[at].content.clone()))
+        }
+        .ShowSide(side) => { s.side = side; s.filter = .None; s.tree_y = 0.0 }
+        .Fold(path) => {
+            if !s.opened.remove(path) { let _ = s.opened.insert(path) }
+            s.folds += 1
+        }
+        .Filter(tag) => s.filter_by(tag)
+        .ClearFilter => { s.filter = .None; s.tree_y = 0.0 }
+        .Scroll { area, by } => s.scroll(area, by)
+        .ScrollTo { area, part } => s.scroll_to(area, part)
+        .ReadKey(by) => if !s.tabs.is_empty() && s.tabs[s.active].mode == .Read && s.palette is .None && s.dialog is .None {
+            s.scroll(.Read, by * s.panes().h)
+        }
+        .Palette => if s.palette is .Some(_) { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
+            s.start_search(false, mut cmds)
+        }
+        .NewTab => if s.dialog is .None && !s.root.is_empty() { s.start_search(true, mut cmds) }
+        .Reopen => while !s.closed.is_empty() {
+            let path = s.closed.pop() catch { NotFound {} => break }
+            if s.ix.find_path(path) is .Some(_) && s.tab_of(path) is .None { s.open(path, true, .None, true); break }
+        }
+        .ToggleTask => if !s.tabs.is_empty() && s.tabs[s.active].mode != .Read && s.palette is .None && s.dialog is .None {
+            s.edit(.Task)
+        }
+        .Replace => if !s.tabs.is_empty() && s.dialog is .None { s.start_replace(); cmds.focus(find_id()) }
+        .ReplaceText(text) => if s.find is .Some(_) { s.set_swap(move text) }
+        .ReplaceOne => s.replace_one()
+        .ReplaceAll => s.replace_all()
+        .ToggleTheme => { s.light = !s.light; s.jobs.push(.Theme) }
+        .Star(reply) => {
+            s.star = false
+            s.jobs.push(.Star(reply))
+            s.focus_editor(mut cmds)
+        }
+        .Pointer(shape) => s.pointer = shape
+        .Zoom(slot) => s.zoomed = .Some(slot)
+        .Commands => if s.palette is .Some(_) && s.commanding { s.palette = .None; s.focus_editor(mut cmds) } else if s.dialog is .None && !s.root.is_empty() {
+            s.inserting = false
+            s.menu = ""
+            s.options.clear()
+            s.commanding = true
+            s.palette = .Some("")
+            s.offer()
+            cmds.focus(query_id())
+        }
+        .QueryTick(row) => {
+            if s.query_rows is .Some(q) && row < q.rows.len() {
+                let r = q.rows[row]
+                if !r.task.is_empty() && r.id.to_u64() < s.ix.len() {
+                    s.jobs.push(.Tick { path: s.ix.notes[r.id.to_u64()].path.clone(), line: r.line, text: r.task.clone(), done: !r.done })
+                    s.jobs.push(.Search)
+                }
+            }
+        }
+        .Query(text) => {
+            s.palette = .Some(text)
+            s.sel = 0
+            if s.commanding { s.offer() } else { s.jobs.push(.Search) }
+        }
+        .Step(by) => {
+            let n = s.choices().to_i64()
+            if n > 0 { s.sel = ((s.sel.to_i64() + by + n) % n).to_u64() }
+        }
+        .Pick { at, fresh } => if !s.commanding { s.pick(at, fresh) } else if s.act(at) is .Some(next) {
+            s.focus_editor(mut cmds)
+            update(mut s, next, mut cmds)
+        }
+        .SuggestStep(by) => {
+            let open = std.mem.replace(mut s.suggest, .None)
+            if move open is .Some(g) {
+                let n = g.items.len().to_i64()
+                g.sel = ((g.sel.to_i64() + by + n) % n).to_u64()
+                s.suggest = .Some(move g)
+            }
+        }
+        .SuggestPick(at) => { s.accept(at); s.focus_editor(mut cmds) }
+        .ReadPress { x, y, clicks, extend } => s.read_press(x, y, clicks, extend)
+        .ReadDrag { x, y, past } => s.read_drag(x, y, past)
+        .ReadRelease => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picking = false }
+        .ReadCopy => s.copy_picked()
+        .ReadAll => if !s.tabs.is_empty() { let i = s.active; s.tabs[i].picked = (0, s.tabs[i].page.text.len()) }
+        .PickHere(fresh) => if s.commanding {
+            if s.act(s.sel) is .Some(next) {
+                s.focus_editor(mut cmds)
+                update(mut s, next, mut cmds)
+            }
+        } else if s.results.hits.is_empty() {
+            if s.new_name() is .Some(rel) { s.palette = .None; s.jobs.push(.Create { path: rel, text: "", cursor: .None }) }
+        } else { s.pick(s.sel, fresh) }
+        .Escape => if s.leave_overlay() { s.focus_editor(mut cmds) }
+        .Find => if !s.tabs.is_empty() && s.dialog is .None {
+            if s.find is .None {
+                let i = s.active
+                let start = if s.tabs[i].buf.has_selection() && s.tabs[i].mode != .Read { s.tabs[i].buf.selected() } else { s.picked_text() }
+                s.find = .Some(Find { text: if start.contains("\n") { "" } else { start } })
+            }
+            cmds.focus(find_id())
+        }
+        .FindText(text) => {
+            let swap: Option<str> = match s.find { .Some(f) => f.swap.clone(), .None => .None }
+            s.find = .Some(Find { text, swap: move swap })
+            s.refind()
+            s.show_hit()
+        }
+        .FindNext(back) => {
+            let open = std.mem.replace(mut s.find, .None)
+            if move open is .Some(f) {
+                let n = f.hits.len()
+                if n > 0 { f.at = if back { (f.at + n - 1) % n } else { (f.at + 1) % n } }
+                s.find = .Some(move f)
+            }
+            s.show_hit()
+        }
+        .FolderEdit(path) => if !s.root.is_empty() && s.dialog is .None {
+            s.palette = .None
+            s.dialog = .Folder { old: path.clone(), name: path, error: "" }
+            cmds.focus(name_id())
+        }
+        .FolderName(text) => if s.dialog is .Folder { old, name: _, error: _ } {
+            s.dialog = .Folder { old: old.clone(), name: text, error: "" }
+        }
+        .FolderOk => if s.dialog is .Folder { old, name, error: _ } {
+            if old == name && !old.is_empty() { s.dialog = .None }
+            else { s.jobs.push(.FolderChange { old: old.clone(), name: name.clone(), remove: false }) }
+        }
+        .FolderTrash => if s.dialog is .Folder { old, name: _, error: _ } && !old.is_empty() {
+            s.dialog = .RemoveFolder(old.clone())
+        }
+        .NewNote => if !s.root.is_empty() && s.dialog is .None {
+            let dir = vault.path.folder(s.active_path())
+            s.palette = .None
+            s.dialog = .Name { from: .None, text: if dir.is_empty() { "" } else { "$dir/" }, error: "" }
+            cmds.focus(name_id())
+        }
+        .Rename => if !s.tabs.is_empty() && s.dialog is .None {
+            let path = s.active_path()
+            if vault.path.is_canvas(path) { s.say("Canvas files are read-only for now", true); return }
+            s.palette = .None
+            s.dialog = .Name { text: if vault.path.extension_len(path) == 9 { path.clone() } else { vault.path.without_extension(path) }, from: .Some(path.clone()), error: "" }
+            cmds.focus(name_id())
+        }
+        .Refresh => if !s.root.is_empty() { s.jobs.push(.Refresh) }
+        .Delete => if !s.tabs.is_empty() && s.dialog is .None {
+            let path = s.active_path()
+            if vault.path.is_canvas(path) { s.say("Canvas files are read-only for now", true); return }
+            // The trash gets the text as it is on screen.
+            s.autosave()
+            s.palette = .None
+            s.dialog = .Delete(path)
+        }
+        .Name(text) => {
+            let from: Option<str> = match s.dialog { .Name { from, text: _, error: _ } => from.clone(), _ => return }
+            s.dialog = .Name { from: move from, text, error: "" }
+        }
+        .NameOk => s.name_ok()
+        .Answer(choice) => { s.answer(choice); s.focus_editor(mut cmds) }
+        .Edit(op) => s.edit(op)
+        .BoardPress { x, y } => s.board_input(.BoardPress { x, y })
+        .BoardMove { x, y } => s.board_input(.BoardMove { x, y })
+        .BoardDrop { x, y } => s.board_input(.BoardDrop { x, y })
+        .BoardScroll { dx, dy } => s.board_input(.BoardScroll { dx, dy })
+        .ToggleGraph => s.toggle_graph()
+        .ToggleTasks => s.toggle_tasks()
+        .TasksShowDone => s.show_done()
+        .TaskTick(at) => s.tick_task(at)
+        .TaskOpen(at) => { s.open_task(at); s.focus_editor(mut cmds) }
+        .Calendar(by) => if s.now is .Some(now) && s.dialog is .None {
+            s.palette = .None
+            let base = if by == 0 { now } else { s.month ?? now }
+            s.month = .Some(vault.daily.first(base, by))
+        }
+        .Day(index) => if s.month is .Some(day) {
+            s.month = .None
+            s.autosave()
+            s.today(vault.daily.shift(day, index.to_i64()))
+        }
+        .Today => if !s.root.is_empty() && s.dialog is .None {
+            s.autosave()
+            s.palette = .None
+            s.month = .None
+            s.jobs.push(.Today)
+        }
+        .Templates => if s.start_templates() { cmds.focus(query_id()) }
+        .GraphPress { x, y } => s.touch_graph(.GraphPress { x, y })
+        .GraphMove { x, y } => s.touch_graph(.GraphMove { x, y })
+        .GraphRelease { x, y } => s.touch_graph(.GraphRelease { x, y })
+        .GraphWheel { x, y, by } => s.touch_graph(.GraphWheel { x, y, by })
+        .CanvasPress { x, y, pan, shift } => s.touch_canvas(.CanvasPress { x, y, pan, shift })
+        .CanvasMove { x, y } => s.touch_canvas(.CanvasMove { x, y })
+        .CanvasPointer { x, y } => s.touch_canvas(.CanvasPointer { x, y })
+        .CanvasLeave => s.touch_canvas(.CanvasLeave)
+        .CanvasPaste => if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+            let (w, h) = s.graph_size()
+            let v = s.tabs[s.active].canvas_view
+            let live = v.pointer_inside && v.pointer_x >= 0.0 && v.pointer_y >= 0.0 && v.pointer_x < w && v.pointer_y < h
+            let (sx, sy) = if live { (v.pointer_x, v.pointer_y) } else { (w / 2.0, h / 2.0) }
+            let (x, y) = v.world(sx, sy, w, h)
+            s.jobs.push(.PasteCanvas { path: s.tabs[s.active].path.clone(), x, y, zoom: v.zoom })
+        }
+        .CanvasDelete => s.touch_canvas(.CanvasDelete)
+        .CanvasUndo => if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+            s.jobs.push(.CanvasUndo { path: s.tabs[s.active].path.clone(), redo: false })
+        }
+        .CanvasRedo => if !s.tabs.is_empty() && s.tabs[s.active].canvas is .Some(_) {
+            s.jobs.push(.CanvasUndo { path: s.tabs[s.active].path.clone(), redo: true })
+        }
+        .CanvasRelease { x, y } => s.touch_canvas(.CanvasRelease { x, y })
+        .CanvasWheel { x, y, dx, dy, zoom } => s.touch_canvas(.CanvasWheel { x, y, dx, dy, zoom })
+    }
+}
+
+/// Follows the index while the graph is open: notes may have come, gone or changed their links.
+priv fn State.sync_graph(mut s: State) -> bool {
+    let (w, h) = s.graph_size()
+    let open = std.mem.replace(mut s.graph, .None)
+    if move open is .Some(old) {
+        let before = old.tick
+        if old.rev == s.ix_rev {
+            old.frame(w, h)
+            s.graph = .Some(move old)
+            return false
+        }
+        let g = vault.graph.Graph.build(s.ix, s.ix_rev)
+        g.tick = before + 1
+        g.frame(w, h)
+        s.graph = .Some(move g)
+        return true
+    }
+    false
+}
+
+priv fn State.scroll_to(mut s: State, area: Area, part: f32) {
+    let (total, view): (f32, f32) = match area {
+        .Tree => (s.tree_len().to_f32() * TREE_H, s.tree_view_h())
+        .Chat => (s.chat.active.height(), s.chat_h())
+        .Backs => (s.backs.len().to_f32() * BACK_H, s.backs_view_h())
+        .Tasks => (if s.tasks is .Some(b) { b.rows.len().to_f32() * TASK_H } else { return }, s.tasks_view_h())
+        .Edit => if s.tabs.is_empty() { return } else { (s.tabs[s.active].edit_h(), s.panes().h) }
+        .Read => if s.tabs.is_empty() { return } else { (s.tabs[s.active].read_h(), s.panes().h) }
+    }
+    let now: f32 = match area {
+        .Tree => s.tree_y
+        .Chat => s.chat.active.y
+        .Backs => s.backs_y
+        .Tasks => if s.tasks is .Some(b) { b.y } else { return }
+        .Edit => s.tabs[s.active].edit_y
+        .Read => s.tabs[s.active].read_y
+    }
+    s.scroll(area, part * total - view / 2.0 - now)
+}
+
+/// How many rows the palette holds.
+pub fn State.choices(s: State) -> u64 { if s.commanding { s.actions.len() } else { s.results.hits.len() } }
+
+/// Opens the list of notes. With `fresh`, what is picked gets a tab of its own.
+priv fn State.start_search(mut s: State, fresh: bool, mut cmds: ui.Cmds<Msg>) {
+    s.inserting = false
+    s.commanding = false
+    s.fresh = fresh
+    s.palette = .Some("")
+    s.sel = 0
+    s.jobs.push(.Search)
+    cmds.focus(query_id())
+}
+
+/// A key as this computer names it: `Ctrl+Shift+T` is `⌘⇧T` on a Mac.
+pub fn State.key_name(s: State, key: str) -> str {
+    if !s.mac { return key.clone() }
+    let out = ""
+    for part in key.split("+") {
+        out.push(if part == "Ctrl" { "\u{2318}" } else if part == "Shift" { "\u{21E7}" } else if part == "Alt" { "\u{2325}" } else { part })
+    }
+    out
+}
+
+/// The app's own commands: an id, the name shown and the key that does the same. Those about a
+/// note are only listed while one is open.
+priv fn State.app_commands(s: State) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = [
+        ("open", "Open or search a note", "Ctrl+O"),
+        ("new-tab", "Open a note in a new tab", "Ctrl+T"),
+        ("new-folder", "New folder", "Ctrl+Shift+N"),
+        ("new", "New note", "Ctrl+N"),
+        ("calendar", "Show calendar", "Ctrl+Shift+D"),
+        ("today", "Open today's note", "Ctrl+D"),
+        ("tasks", "Show the tasks of the vault", "Ctrl+Shift+L"),
+        ("graph", "Show the graph", "Ctrl+G"),
+        ("chat", "Show or hide chat with Hermes or Grok", "Ctrl+Shift+J"),
+    ]
+    if !s.tabs.is_empty() {
+        out.push(("history", "Recover a previous version of this note", ""))
+        out.push(("outline", "Outline of this note", ""))
+        out.push(("mode", "Switch between reading and editing", "Ctrl+E"))
+        out.push(("split", "Show the source next to the result", ""))
+        out.push(("task", "Check or uncheck the task", "Ctrl+L"))
+        out.push(("template", "Insert a template", "Ctrl+Shift+I"))
+        out.push(("find", "Find in this note", "Ctrl+F"))
+        out.push(("replace", "Find and replace", "Ctrl+H"))
+        out.push(("rename", "Rename or move this note", "F2"))
+        out.push(("delete", "Delete this note", ""))
+        out.push(("save", "Save now", "Ctrl+S"))
+        out.push(("close", "Close this tab", "Ctrl+W"))
+    }
+    if !s.closed.is_empty() { out.push(("reopen", "Reopen the closed tab", "Ctrl+Shift+T")) }
+    out.push(("theme", if s.light { "Use the dark theme" } else { "Use the light theme" }, ""))
+    out.push(("side", "Show or hide the sidebar", "Ctrl+\\"))
+    out.push(("info", "Show or hide the backlinks", ""))
+    out.push(("reload", "Read the folder again", "F5"))
+    out.push(("folder", "Open another folder", "Ctrl+Shift+O"))
+    out
+}
+
+priv fn command_msg(id: str) -> Msg {
+    match id {
+        "open" => .Palette
+        "new-tab" => .NewTab
+        "new-folder" => .FolderEdit("")
+        "new" => .NewNote
+        "calendar" => .Calendar(0)
+        "today" => .Today
+        "tasks" => .ToggleTasks
+        "graph" => .ToggleGraph
+        "chat" => .ToggleChat
+        "mode" => .ToggleMode
+        "split" => .SetMode(.Split)
+        "task" => .ToggleTask
+        "template" => .Templates
+        "find" => .Find
+        "replace" => .Replace
+        "rename" => .Rename
+        "delete" => .Delete
+        "save" => .Save
+        "close" => .CloseActive
+        "reopen" => .Reopen
+        "theme" => .ToggleTheme
+        "side" => .ToggleSide
+        "info" => .ToggleInfo
+        "reload" => .Rescan
+        "folder" => .PickFolder
+        _ => .Idle
+    }
+}
+
+/// Reuse the searchable command list for the outline and local history.
+pub fn State.submenu(mut s: State, title: str, move rows: Vec<Action>) {
+    if rows.is_empty() { s.say("No entries for $title"); return }
+    s.menu = title.clone()
+    s.menu_path = s.active_path()
+    s.options = move rows
+    s.palette = .Some("")
+    s.commanding = true
+    s.offer()
+}
+
+priv fn State.offer(mut s: State) {
+    let query = vault.scan.fold(s.palette ?? "")
+    if !s.menu.is_empty() {
+        s.actions.clear()
+        for row in s.options { if vault.scan.fold(row.title).contains(query) { s.actions.push(row.clone()) } }
+        s.sel = 0
+        return
+    }
+    let out: Vec<Action> = []
+    for p in s.plugins {
+        if !p.on { continue }
+        for c in p.commands { out.push(Action { title: "${p.name}: ${c.name}", hint: "", plugin: p.id.clone(), command: c.id.clone() }) }
+    }
+    for (id, title, key) in s.app_commands() {
+        out.push(Action { title: title.clone(), hint: s.key_name(key), plugin: "", command: id.clone() })
+    }
+    for p in s.plugins {
+        let title = if p.on { "Turn off ${p.name}" } else { "Turn on ${p.name}" }
+        out.push(Action { title, hint: if p.on { "" } else { "runs its code" }, plugin: p.id.clone(), command: "" })
+    }
+    // Rows that hold the query as typed go first: a plugin's name can hold some of its words.
+    let kept: Vec<Action> = []
+    let loose: Vec<Action> = []
+    for a in move out {
+        let title = vault.scan.fold(a.title)
+        let all = true
+        for word in query.split(" ") { if !word.is_empty() && !title.contains(word) { all = false } }
+        if !all { continue }
+        if title.contains(query) { kept.push(move a) } else { loose.push(move a) }
+    }
+    for a in move loose { kept.push(move a) }
+    s.actions = move kept
+    s.sel = 0
+}
+
+/// Carries out a row of the command list. A command of the app comes back as its message.
+priv fn State.act(mut s: State, at: u64) -> Option<Msg> {
+    if at >= s.actions.len() { return .None }
+    let id = s.actions[at].plugin.clone()
+    let command = s.actions[at].command.clone()
+    s.palette = .None
+    if !s.menu.is_empty() && s.menu_path != s.active_path() { return .None }
+    if id.is_empty() && command == "history" { s.jobs.push(.History(s.active_path())); return .None }
+    if id.is_empty() && command.starts_with("recover/") {
+        let slot = std.num.parse_u64(command[8..command.len()]) ?? return .None
+        s.jobs.push(.Recover { path: s.active_path(), slot })
+        return .None
+    }
+    if id.is_empty() && command == "outline" && !s.tabs.is_empty() {
+        let rows: Vec<Action> = []
+        let list = vault.refs.outline(s.tabs[s.active].buf.text)
+        for (title, pos) in list {
+            rows.push(Action { title: title.clone(), command: "jump/$pos", plugin: "", hint: "Heading" })
+        }
+        s.submenu("Outline", move rows)
+        return .None
+    }
+    if id.is_empty() && command.starts_with("jump/") && !s.tabs.is_empty() {
+        let at = std.num.parse_u64(command[5..command.len()]) ?? 0
+        if at <= s.tabs[s.active].buf.text.len() {
+            s.tabs[s.active].jump = .Some(at)
+            s.tabs[s.active].buf.place(at, false)
+        }
+        return .None
+    }
+    if id.is_empty() { return .Some(command_msg(command)) }
+    if command.is_empty() { s.jobs.push(.Toggle(id)); return .None }
+    if s.tabs.is_empty() { s.say("Open a note first"); return .None }
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return .None }
+    s.graph = .None
+    s.tasks = .None
+    s.jobs.push(.Plugin { id, command })
+    s.grab = true
+    .None
+}
+
+/// Puts `added` in place of `from..to` of the note in front, as one step of undo.
+priv fn State.rewrite(mut s: State, from: u64, to: u64, added: str) {
+    let i = s.active
+    s.tabs[i].buf.seal()
+    s.tabs[i].buf.replace(from, to, added)
+    s.tabs[i].buf.seal()
+    s.tabs[i].touch()
+    let cols = cols_for(s)
+    s.tabs[i].rewrap(cols)
+}
+
+/// Opens the find line with a line to replace with. Replacing is done on the source.
+priv fn State.start_replace(mut s: State) {
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+    s.graph = .None
+    s.tasks = .None
+    s.palette = .None
+    if s.tabs[s.active].mode == .Read { s.set_mode(.Write) }
+    let text: str = match s.find { .Some(f) => f.text.clone(), .None => if s.tabs[s.active].buf.has_selection() { s.tabs[s.active].buf.selected() } else { "" } }
+    s.find = .Some(Find { text: if text.contains("\n") { "" } else { text }, swap: .Some("") })
+    s.refind()
+}
+
+priv fn State.set_swap(mut s: State, move text: str) {
+    let open = std.mem.replace(mut s.find, .None)
+    if move open is .Some(f) {
+        f.swap = .Some(text)
+        s.find = .Some(move f)
+    }
+}
+
+/// Replaces the match the find line is on and moves to the next one.
+priv fn State.replace_one(mut s: State) {
+    if s.tabs.is_empty() || s.tabs[s.active].mode == .Read || s.tabs[s.active].read_only { return }
+    s.refind(true)
+    let (a, z, with): (u64, u64, str) = match s.find {
+        .Some(f) => if f.at < f.hits.len() && f.swap is .Some(with) { (f.hits[f.at].0, f.hits[f.at].1, with.clone()) } else { return }
+        .None => return
+    }
+    let after = a + with.len()
+    s.rewrite(a, z, with)
+    s.refind()
+    let open = std.mem.replace(mut s.find, .None)
+    if move open is .Some(f) {
+        // The text just written may hold what is searched, so the next one is after it.
+        f.at = 0
+        for k in 0..f.hits.len() { if f.hits[k].0 >= after { f.at = k; break } }
+        s.find = .Some(move f)
+    }
+    s.show_hit()
+}
+
+priv fn State.replace_all(mut s: State) {
+    if s.tabs.is_empty() || s.tabs[s.active].mode == .Read || s.tabs[s.active].read_only { return }
+    s.refind(true)
+    let i = s.active
+    let (first, last, out, count): (u64, u64, str, u64) = match s.find {
+        .Some(f) => if !f.hits.is_empty() && f.swap is .Some(with) {
+            let out = ""
+            let at = f.hits[0].0
+            let count: u64 = 0
+            for (a, z) in f.hits {
+                if a < at { continue }
+                out.push(s.tabs[i].buf.text[at..a])
+                out.push(with)
+                at = z
+                count += 1
+            }
+            (f.hits[0].0, at, out, count)
+        } else { return }
+        .None => return
+    }
+    s.rewrite(first, last, out)
+    s.refind()
+    s.say(if count == 1 { "1 match replaced" } else { "$count matches replaced" })
+}
+
+/// Puts what a plugin left into the open note, as one step that Ctrl+Z takes back.
+pub fn State.take_plugin(mut s: State, ran: vault.plugins.Ran) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let old = s.tabs[i].buf.text.clone()
+    let new = "${ran.head}${ran.sel}${ran.tail}"
+    if new != old {
+        // Only the part that differs is replaced, and never from the middle of a character.
+        let a: u64 = 0
+        while a < old.len() && a < new.len() && old.byte(a) == new.byte(a) { a += 1 }
+        while a > 0 && a < old.len() && old.byte(a) >= 0x80 && old.byte(a) < 0xC0 { a -= 1 }
+        let z: u64 = 0
+        while z < old.len() - a && z < new.len() - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
+        while z > 0 && old.byte(old.len() - z) >= 0x80 && old.byte(old.len() - z) < 0xC0 { z -= 1 }
+        s.tabs[i].buf.seal()
+        s.tabs[i].buf.replace(a, old.len() - z, new[a..new.len() - z].clone())
+        s.tabs[i].buf.seal()
+        s.tabs[i].touch()
+        let cols = cols_for(s)
+        s.tabs[i].rewrap(cols)
+    }
+    s.tabs[i].buf.anchor = ran.head.len()
+    s.tabs[i].buf.caret = ran.head.len() + ran.sel.len()
+    for n in ran.notices { s.say(n.clone()) }
+    if new == old && ran.notices.is_empty() { s.say("The command changed nothing") }
+}
+
+priv fn State.pick(mut s: State, at: u64, fresh: bool) {
+    if at >= s.results.hits.len() { return }
+    let h = s.results.hits[at]
+    if h.note.to_u64() >= s.ix.len() { return }
+    let line: Option<u32> = if h.in_text { .Some(h.line) } else { .None }
+    let path = s.ix.notes[h.note.to_u64()].path.clone()
+    if s.inserting { s.palette = .None; s.jobs.push(.Insert(path)); return }
+    s.open(path, fresh || s.fresh, line, true)
+}
+
+/// Opens the list of templates. Returns whether there was anything to list.
+priv fn State.start_templates(mut s: State) -> bool {
+    if s.tabs.is_empty() || !(s.dialog is .None) { return false }
+    if s.tabs[s.active].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return false }
+    let dir = vault.daily.templates_folder(s.setup, s.ix.folders)
+    if vault.daily.hits(s.ix, dir, "").total == 0 {
+        s.say("No templates yet. Put notes in a folder named Templates")
+        return false
+    }
+    s.graph = .None
+    s.tasks = .None
+    s.inserting = true
+    s.commanding = false
+    s.fresh = false
+    s.palette = .Some("")
+    s.sel = 0
+    s.jobs.push(.Search)
+    true
+}
+
+/// Shows the note of the day `now` falls on, or queues it to be made from its template.
+pub fn State.today(mut s: State, now: std.time.DateTime) {
+    let rel = vault.daily.path(s.setup, s.ix.folders, now) ?? ""
+    if rel.is_empty() {
+        s.say("The daily note settings in .obsidian give no file name BloodVault can use", true)
+        return
+    }
+    s.graph = .None
+    s.tasks = .None
+    if vault.daily.find(s.ix, rel) is .Some(i) {
+        let path = s.ix.notes[i].path.clone()
+        s.open(path, false, .None, true)
+        return
+    }
+    let result = vault.templater.Expansion {}
+    if vault.daily.daily_template(s.setup, s.ix) is .Some(i) {
+        let template = s.ix.notes[i].text.replace("\r\n", "\n")
+        let actual = s.now ?? now
+        result = vault.templater.expand(template, rel, actual, .Some(actual), { part => vault.daily.daily_text(s.setup, part, rel, now) })
+    }
+    s.jobs.push(.Create { path: rel, text: result.text, cursor: result.cursor })
+}
+
+/// Puts the template at `from` where the caret is, with its names filled in.
+pub fn State.insert_template(mut s: State, from: str, now: std.time.DateTime) {
+    if s.tabs.is_empty() { return }
+    let i = vault.daily.find(s.ix, from) ?? return
+    let template = s.ix.notes[i].text.replace("\r\n", "\n")
+    let path = s.active_path()
+    let id = s.ix.find_path(path) ?? return
+    let result = vault.templater.expand(template, path, now, s.ix.notes[id.to_u64()].created, { part => vault.daily.inserted_text(s.setup, part, path, now) })
+    let (start, _end) = s.tabs[s.active].buf.selection()
+    if s.tabs[s.active].mode == .Read { s.set_mode(.Write) }
+    s.edit(.Insert(result.text))
+    if result.cursor is .Some(at) { s.tabs[s.active].buf.place(start + at, false) }
+    s.grab = true
+}
+
+/// The note the palette offers to create when nothing matches.
+pub fn State.new_name(s: State) -> Option<str> {
+    if s.inserting || s.commanding || s.query_rows is .Some(_) { return .None }
+    let raw: str = s.palette ?? ""
+    let q = raw.trim()
+    if q.is_empty() || q.contains("#") || q.contains("\"") { return .None }
+    vault.path.clean_note(q)
+}
+
+priv fn State.name_ok(mut s: State) {
+    let (from, text): (Option<str>, str) = match s.dialog { .Name { from, text, error: _ } => (from.clone(), text.clone()), _ => return }
+    let rel = vault.path.clean_note(text) ?? ""
+    if rel.is_empty() {
+        s.name_error("Use a name inside the vault, without < > : \" | ? *")
+        return
+    }
+    if from is .Some(old) {
+        if old == rel { s.dialog = .None; return }
+        s.autosave()
+        s.jobs.push(.Rename { from: old.clone(), to: rel.clone() })
+    } else { s.jobs.push(.Create { path: rel.clone(), text: "", cursor: .None }) }
+}
+
+/// Shows `why` in the open name dialog, or in the status bar when there is none.
+pub fn State.name_error(mut s: State, why: str) {
+    let (from, text): (Option<str>, str) = match s.dialog {
+        .Name { from, text, error: _ } => (from.clone(), text.clone())
+        _ => { s.say(why.clone(), true); return }
+    }
+    s.dialog = .Name { from: move from, text: move text, error: why.clone() }
+}
+
+priv fn State.answer(mut s: State, choice: Choice) {
+    let was = std.mem.replace(mut s.dialog, .None)
+    match was {
+        .Unsaved(.Some(path)) => {
+            if choice == .Save { s.jobs.push(.Save { path: path.clone(), force: false }) }
+            else if choice == .Discard && s.tab_of(path) is .Some(i) { s.close_tab(i) }
+        }
+        .Unsaved(.None) => {
+            if choice == .Save {
+                for i in 0..s.tabs.len() { if s.tabs[i].dirty { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) } }
+                s.jobs.push(.Quit)
+            } else if choice == .Discard {
+                for i in 0..s.tabs.len() { s.tabs[i].dirty = false }
+                s.jobs.push(.Quit)
+            }
+        }
+        .Conflict(path) => {
+            if choice == .Overwrite { s.jobs.push(.Save { path: path.clone(), force: true }) }
+            else if choice == .Reload { s.jobs.push(.Reload(path.clone())) }
+        }
+        .RemoveFolder(path) => if choice == .Delete { s.jobs.push(.FolderChange { old: path.clone(), name: "", remove: true }) }
+        .Delete(path) => if choice == .Delete { s.jobs.push(.Trash(path.clone())) }
+        _ => {}
+    }
+}
+
+priv fn State.refind(mut s: State, force: bool = false) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let read = s.tabs[i].mode == .Read
+    let pics = if read { s.tabs[i].page_key.pics } else { 0 }
+    let key = Stamp { rev: if read { s.tabs[i].page_key.rev } else { s.tabs[i].buf.rev + 1 }, with: i, read, pics, to: if read { s.ix_rev } else { 0 } }
+    if !force && s.find is .Some(f) && f.path == s.tabs[i].path && f.key == key { return }
+    let open = std.mem.replace(mut s.find, .None)
+    if move open is .Some(f) {
+        f.path = s.tabs[i].path.clone()
+        f.key = key
+        f.hits = if read { vault.search.find_all(s.tabs[i].page.text, f.text) } else { vault.search.find_all(s.tabs[i].buf.text, f.text) }
+        if f.at >= f.hits.len() { f.at = 0 }
+        s.find = .Some(move f)
+    }
+}
+
+/// Scrolls to the current match.
+priv fn State.show_hit(mut s: State) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let (a, z): (u64, u64) = match s.find { .Some(f) => if f.at < f.hits.len() { f.hits[f.at] } else { return }, .None => return }
+    if s.tabs[i].mode != .Read {
+        s.tabs[i].buf.place(a, false)
+        s.tabs[i].buf.place(z, true)
+        s.reveal = true
+        return
+    }
+    let line: u64 = 0
+    for k in 0..s.tabs[i].page.lines.len() {
+        if s.tabs[i].page.lines[k].segs.is_empty() { continue }
+        if s.tabs[i].page.lines[k].segs[0].at <= a { line = k }
+    }
+    if line >= s.tabs[i].page.lines.len() { return }
+    let h = s.panes().h
+    s.tabs[i].read_y = clamp(s.tabs[i].page.lines[line].y + PAD_TOP - h / 3.0, s.tabs[i].read_h() - h)
+}
+
+priv fn State.rebuild_tree(mut s: State) {
+    let tag: str = s.filter.clone() ?? ""
+    if s.tree_key.ix == s.ix_rev && s.tree_key.folds == s.folds && s.tree_key.name == tag { return }
+    let out: Vec<Node> = []
+    if tag.is_empty() { grow(s, "", 0, mut out) } else {
+        for id in vault.search.with_tag(s.ix, tag) { out.push(.Note { path: s.ix.notes[id.to_u64()].path.clone(), depth: 0 }) }
+    }
+    s.tree = move out
+    s.tree_key = Listed { ix: s.ix_rev, name: move tag, folds: s.folds }
+}
+
+/// Rows of folder `dir`: its folders first, then its notes, both sorted by name.
+priv fn grow(s: State, dir: str, depth: u64, mut out: Vec<Node>) {
+    let inner: Vec<str> = []
+    for f in s.ix.folders { if vault.path.folder(f) == dir { inner.push(f.clone()) } }
+    inner.sort_by { a, b => vault.path.natural(a, b) }
+    for f in inner {
+        let open = s.opened.contains(f)
+        out.push(.Folder { path: f.clone(), depth, open })
+        if open { grow(s, f, depth + 1, mut out) }
+    }
+    let prefix = if dir.is_empty() { "" } else { "$dir/" }
+    let k = prefix.len()
+    let names: Vec<str> = []
+    for i in 0..s.ix.notes.len() {
+        let path: str = s.ix.notes[i].path.clone()
+        if path.len() <= k || !path.starts_with(prefix) { continue }
+        if std.bytes.find_byte(path, k, path.len(), '/') < path.len() { continue }
+        names.push(move path)
+    }
+    for c in s.canvases {
+        if vault.path.folder(c) == dir { names.push(c.clone()) }
+    }
+    names.sort_by { a, b => vault.path.natural(vault.path.stem(a), vault.path.stem(b)) }
+    for path in move names {
+        if vault.path.is_canvas(path) { out.push(.Canvas { path, depth }) }
+        else { out.push(.Note { path, depth }) }
+    }
+}
+
+priv fn State.rebuild_backs(mut s: State) {
+    let path = s.active_path()
+    if s.backs_key.ix == s.ix_rev && s.backs_key.name == path { return }
+    if s.backs_key.name != path { s.backs_y = 0.0 }
+    s.backs.clear()
+    if s.ix.find_path(path) is .Some(id) {
+        for b in s.ix.backlinks(id) {
+            let i = b.note.to_u64()
+            // Two links on one line are one row.
+            let n = s.backs.len()
+            if n > 0 && s.backs[n - 1].line == b.line && s.backs[n - 1].path == s.ix.notes[i].path { continue }
+            let line = vault.index.line_at(s.ix.notes[i].text, b.line)
+            let at: u64 = 0
+            for k in 0..s.ix.notes[i].links.len() {
+                if s.ix.notes[i].links[k].line != b.line || s.ix.notes[i].to[k] != id { continue }
+                at = line.find(s.ix.notes[i].links[k].target) ?? 0
+                break
+            }
+            s.backs.push(Back { path: s.ix.notes[i].path.clone(), name: s.ix.notes[i].name.clone(), line: b.line, text: vault.search.from_near(line, at) })
+        }
+    }
+    s.backs_key = Listed { ix: s.ix_rev, name: move path }
+}
+
+/// Brings every derived view up to date with the text, the index and the window size. Returns
+/// whether anything on screen moved or changed.
+/// Keeps the reading position of the note in front once it is left.
+pub fn State.follow_place(mut s: State) {
+    let path: str = if s.tabs.is_empty() { "" } else { s.tabs[s.active].path.clone() }
+    let y: f32 = if s.tabs.is_empty() { 0.0 } else { s.tabs[s.active].read_y }
+    if path != s.reading && !s.reading.is_empty() { s.keep_place(s.reading.clone(), s.reading_y) }
+    s.reading = path
+    s.reading_y = y
+}
+
+/// Remembers that `path` was left `y` down. The top needs no memory.
+pub fn State.keep_place(mut s: State, path: str, y: f32) {
+    for i in 0..s.places.len() {
+        if s.places[i].0 == path {
+            let _ = s.places.remove(i) catch { NotFound {} => return }
+            break
+        }
+    }
+    if y < 1.0 { return }
+    if s.places.len() >= 200 { let _ = s.places.remove(0) catch { NotFound {} => return } }
+    s.places.push((path.clone(), y))
+}
+
+pub fn State.place_of(s: State, path: str) -> f32 {
+    for (p, y) in s.places { if p == path { return y } }
+    0.0
+}
+
+pub fn State.sync(mut s: State, mut fonts: vault.page.Fonts) -> bool needs { vault.page.Metrics } {
+    s.follow_place()
+    let (ix, folds, tag, path) = (s.tree_key.ix, s.tree_key.folds, s.tree_key.name.clone(), s.backs_key.name.clone())
+    let (tree_y, backs_y) = (s.tree_y, s.backs_y)
+    s.rebuild_tree()
+    s.rebuild_backs()
+    s.scroll(.Tree, 0.0)
+    s.scroll(.Backs, 0.0)
+    let changed = ix != s.tree_key.ix || folds != s.tree_key.folds || tag != s.tree_key.name || path != s.backs_key.name || tree_y != s.tree_y || backs_y != s.backs_y
+    if s.chat.open {
+        let width = s.panes().info - 54.0
+        let h = s.chat_h()
+        if s.chat.active.layout(width, h) { changed = true }
+    }
+    if s.sync_graph() { changed = true }
+    if s.sync_tasks() { changed = true }
+    if s.tabs.is_empty() { return changed }
+    let i = s.active
+    if s.tabs[i].canvas is .Some(_) {
+        let (w, h) = s.graph_size()
+        let open = std.mem.replace(mut s.tabs[i].canvas, .None)
+        if move open is .Some(b) {
+            let before = s.tabs[i].canvas_view
+            s.tabs[i].canvas_view.frame(b, w, h)
+            let now = s.tabs[i].canvas_view
+            s.tabs[i].canvas = .Some(move b)
+            if now.cx != before.cx || now.cy != before.cy || now.zoom != before.zoom { changed = true }
+        }
+        if s.canvas_dirty { s.canvas_dirty = false; changed = true }
+        return changed
+    }
+    let (rows_key, page_key, edit_y, read_y) = (s.tabs[i].rows_key, s.tabs[i].page_key, s.tabs[i].edit_y, s.tabs[i].read_y)
+    let p = s.panes()
+    if s.tabs[i].mode == .Read {
+        if s.tabs[i].board_key != s.tabs[i].buf.rev + 1 {
+            let fresh = vault.kanban.read(s.tabs[i].buf.text)
+            let old = std.mem.replace(mut s.tabs[i].board, .None)
+            if move fresh is .Some(b) {
+                if old is .Some(last) { b.first = last.first; b.y = last.y }
+                s.tabs[i].board = .Some(move b)
+            }
+            s.tabs[i].board_key = s.tabs[i].buf.rev + 1
+            changed = true
+        }
+        if s.tabs[i].board is .Some(_) && s.find is .None {
+            s.board_input(.BoardScroll { dx: 0.0, dy: 0.0 })
+            return changed
+        }
+    }
+    let cols = cols_for(s)
+    let moved = false
+    if p.edit > 0.0 { s.tabs[i].rewrap(cols) }
+    let formatted = s.tabs[i].mode == .Write
+    let rebuilt = false
+    if p.read > 0.0 || formatted {
+        let (_x, w) = column(if formatted { p.edit } else { p.read })
+        let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: s.ix_rev, w, pics: s.pic_rev }
+        if s.tabs[i].page_key != key {
+            let from = s.ix.find_path(s.tabs[i].path) ?? vault.index.NONE
+            let folder = vault.path.folder(s.tabs[i].path)
+            let text = s.tabs[i].buf.text
+            let page = if text.contains("![[") || text.contains("```") || text.contains("~~~") {
+                vault.page.render(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) }, s.ix, s.date_key, s.skipped, from)
+            } else if text.contains("!") {
+                vault.page.build_with(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }, { name => s.shot(folder, name) })
+            } else { vault.page.build(text, w, mut fonts, { name => s.ix.resolve(name, from) is .Some(_) }) }
+            s.tabs[i].words = count_words(page.text)
+            // Offsets into the old page mean nothing in a new one.
+            if page.text != s.tabs[i].page.text { s.tabs[i].picked = (0, 0); s.tabs[i].picking = false }
+            s.tabs[i].page = move page
+            s.tabs[i].page_key = key
+            s.want_pictures(i)
+            moved = true
+            rebuilt = true
+        }
+    }
+    if formatted && !s.drag {
+        let (_x, w) = column(p.edit)
+        let (a, z) = s.tabs[i].buf.selection()
+        let key = Stamp { rev: s.tabs[i].buf.rev + 1, with: a, to: z, w, pics: s.pic_rev }
+        if rebuilt || s.tabs[i].live_key != key {
+            let live = vault.live.layout(s.tabs[i].buf.text, s.tabs[i].page, s.tabs[i].rows, s.tabs[i].fenced, a, z, w, mut fonts)
+            s.tabs[i].live = move live
+            s.tabs[i].live_key = key
+            moved = true
+        }
+        if s.tabs[i].pin is .Some(y) {
+            s.tabs[i].pin = .None
+            let caret = s.tabs[i].buf.caret
+            let top = s.tabs[i].top_of(caret) + s.tabs[i].row_h(caret) / 2.0 + PAD_TOP
+            s.tabs[i].edit_y = clamp(top - y, s.tabs[i].edit_h() - p.h)
+            moved = true
+        }
+    }
+    s.refind()
+    if s.tabs[i].jump is .Some(at) {
+        s.tabs[i].jump = .None
+        if p.edit > 0.0 {
+            s.tabs[i].edit_y = clamp(s.tabs[i].top_of(at), s.tabs[i].edit_h() - p.h)
+            moved = true
+        }
+        if p.read > 0.0 { s.tabs[i].read_y = clamp(s.tabs[i].page.y_of(at) - 24.0, s.tabs[i].read_h() - p.h) }
+        s.reveal = false
+    }
+    if s.reveal && p.edit > 0.0 {
+        let caret = s.tabs[i].buf.caret
+        let top = s.tabs[i].top_of(caret) + PAD_TOP
+        let tall = s.tabs[i].row_h(caret)
+        let y = s.tabs[i].edit_y
+        if top < y + ROW_H { y = top - ROW_H }
+        if top + tall + ROW_H > y + p.h { y = top + tall + ROW_H - p.h }
+        if y != s.tabs[i].edit_y { s.tabs[i].edit_y = y; moved = true }
+    }
+    s.reveal = false
+    if moved { s.scroll(.Edit, 0.0) }
+    s.scroll(.Read, 0.0)
+    changed || rows_key != s.tabs[i].rows_key || page_key != s.tabs[i].page_key || edit_y != s.tabs[i].edit_y || read_y != s.tabs[i].read_y
+}
+
+priv fn count_words(text: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    for i in 0..text.len() {
+        let gap = text.byte(i) <= 32
+        if !gap && !inside { n += 1 }
+        inside = !gap
+    }
+    n
+}
+
+priv fn State.board_input(mut s: State, move event: Msg) {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    if s.tabs[i].mode != .Read || s.tabs[i].board_key != s.tabs[i].buf.rev + 1 { return }
+    let p = s.panes()
+    let open = std.mem.replace(mut s.tabs[i].board, .None)
+    if move open is .Some(b) {
+        let save = false
+        match move event {
+            .BoardScroll { dx, dy } => b.scroll(p.read, p.h, dx, dy)
+            .BoardPress { x, y } => if !s.tabs[i].read_only && !s.tabs[i].held {
+                b.held = .None
+                if b.point(p.read, x, y) is .Some((lane, k)) && k < b.lanes[lane].cards.len() {
+                    let width = p.read / b.visible(p.read).to_f32()
+                    let cx = x - (lane - b.first).to_f32() * width
+                    let cy = y + b.y - vault.kanban.TOP - k.to_f32() * vault.kanban.HEIGHT
+                    if cx >= 18.0 && cx < 43.0 && cy > 9.0 && cy < 35.0 {
+                        let at = b.lanes[lane].cards[k].box
+                        let c = s.tabs[i].buf.text.byte(at + 1)
+                        if c == ' ' || c == 'x' || c == 'X' { s.tabs[i].flip(at); save = true }
+                    } else { b.held = .Some((lane, k)); b.x = x; b.pointer = y }
+                }
+            }
+            .BoardMove { x, y } => {
+                b.x = x
+                b.pointer = y
+                if b.held is .Some(_) && (x < 12.0 || x > p.read - 12.0) { b.scroll(p.read, p.h, x - p.read / 2.0, 0.0) }
+            }
+            .BoardDrop { x, y } => {
+                if b.held is .Some((lane, k)) && y < p.h && b.point(p.read, x, y + vault.kanban.HEIGHT / 2.0) is .Some((dest, slot)) {
+                    if b.reorder(s.tabs[i].buf.text, lane, k, dest, slot) is .Some(text) {
+                        let n = s.tabs[i].buf.text.len()
+                        s.tabs[i].buf.replace(0, n, text)
+                        s.tabs[i].touch()
+                        save = true
+                    }
+                }
+                b.held = .None
+            }
+            _ => {}
+        }
+        s.tabs[i].board = .Some(move b)
+        if save { s.jobs.push(.Save { path: s.tabs[i].path.clone(), force: false }) }
+    }
+}

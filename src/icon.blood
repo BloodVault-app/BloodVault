@@ -1,0 +1,117 @@
+/// Line icons on a 16 point grid, and the app's mark.
+namespace vault.icon
+
+@derive(Copy, Eq)
+pub enum Icon { Side, Info, Search, Plus, Close, Left, Right, Down, Pencil, Folder, Reload, Up, Graph, Trash, Tasks, Calendar, Template, Chat, Copy, Star }
+
+priv fn stroke(mut c: ui.canvas.Ctx, points: [f32], ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: 3 }
+    let i: u64 = 0
+    while i + 3 < points.len() {
+        c.line(ui.canvas.Pt.new(points[i], points[i + 1]), ui.canvas.Pt.new(points[i + 2], points[i + 3]), st)
+        i += 2
+    }
+}
+
+/// Part of a circle, from turn `from` to turn `to` (0 points right, clockwise).
+priv fn ring(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, from: f32, to: f32, ink: ui.Color) {
+    let pts: Vec<f32> = []
+    for i in 0..19u64 {
+        let a = (from + (to - from) * i.to_f32() / 18.0) * 6.2831853
+        pts.push(x + r * std.f32.cos(a))
+        pts.push(y + r * std.f32.sin(a))
+    }
+    stroke(mut c, pts, ink)
+}
+
+pub fn paint(mut c: ui.canvas.Ctx, icon: Icon, ink: ui.Color) {
+    match icon {
+        .Copy => {
+            stroke(mut c, [3.5, 10.5, 1.5, 10.5, 1.5, 1.5, 10.5, 1.5, 10.5, 3.5], ink)
+            stroke(mut c, [5.5, 5.5, 14.5, 5.5, 14.5, 14.5, 5.5, 14.5, 5.5, 5.5], ink)
+        }
+        .Star => stroke(mut c, [8.0, 1.8, 9.9, 5.9, 14.3, 6.4, 11.0, 9.4, 11.9, 13.8, 8.0, 11.6, 4.1, 13.8, 5.0, 9.4, 1.7, 6.4, 6.1, 5.9, 8.0, 1.8], ink)
+        .Side | .Info => {
+            stroke(mut c, [2.0, 3.0, 14.0, 3.0, 14.0, 13.0, 2.0, 13.0, 2.0, 3.0], ink)
+            let x: f32 = if icon == .Side { 6.0 } else { 10.0 }
+            stroke(mut c, [x, 3.0, x, 13.0], ink)
+        }
+        .Chat => {
+            stroke(mut c, [2.0, 2.5, 14.0, 2.5, 14.0, 11.0, 8.0, 11.0, 4.0, 14.0, 4.0, 11.0, 2.0, 11.0, 2.0, 2.5], ink)
+            stroke(mut c, [5.0, 6.5, 11.0, 6.5], ink)
+        }
+        .Search => {
+            ring(mut c, 7.0, 7.0, 4.4, 0.0, 1.0, ink)
+            stroke(mut c, [10.3, 10.3, 13.6, 13.6], ink)
+        }
+        .Plus => { stroke(mut c, [8.0, 3.0, 8.0, 13.0], ink); stroke(mut c, [3.0, 8.0, 13.0, 8.0], ink) }
+        .Close => { stroke(mut c, [4.5, 4.5, 11.5, 11.5], ink); stroke(mut c, [11.5, 4.5, 4.5, 11.5], ink) }
+        .Left => stroke(mut c, [10.0, 3.5, 5.5, 8.0, 10.0, 12.5], ink)
+        .Right => stroke(mut c, [6.0, 3.5, 10.5, 8.0, 6.0, 12.5], ink)
+        .Down => stroke(mut c, [3.5, 6.0, 8.0, 10.5, 12.5, 6.0], ink)
+        .Up => stroke(mut c, [3.5, 10.0, 8.0, 5.5, 12.5, 10.0], ink)
+        .Tasks => {
+            stroke(mut c, [2.5, 2.5, 13.5, 2.5, 13.5, 13.5, 2.5, 13.5, 2.5, 2.5], ink)
+            stroke(mut c, [5.0, 8.2, 7.2, 10.4, 11.2, 5.8], ink)
+        }
+        .Calendar => {
+            stroke(mut c, [2.5, 3.5, 13.5, 3.5, 13.5, 13.5, 2.5, 13.5, 2.5, 3.5], ink)
+            stroke(mut c, [2.5, 6.8, 13.5, 6.8], ink)
+            stroke(mut c, [5.5, 2.0, 5.5, 4.8], ink)
+            stroke(mut c, [10.5, 2.0, 10.5, 4.8], ink)
+        }
+        .Template => {
+            stroke(mut c, [3.5, 2.0, 9.5, 2.0, 12.5, 5.0, 12.5, 14.0, 3.5, 14.0, 3.5, 2.0], ink)
+            stroke(mut c, [8.0, 7.0, 8.0, 11.6], ink)
+            stroke(mut c, [5.7, 9.3, 10.3, 9.3], ink)
+        }
+        .Graph => {
+            ring(mut c, 3.8, 4.2, 1.9, 0.0, 1.0, ink)
+            ring(mut c, 12.2, 5.6, 1.9, 0.0, 1.0, ink)
+            ring(mut c, 7.0, 12.0, 1.9, 0.0, 1.0, ink)
+            stroke(mut c, [5.7, 4.5, 10.3, 5.3], ink)
+            stroke(mut c, [4.5, 6.0, 6.4, 10.2], ink)
+            stroke(mut c, [11.0, 7.1, 8.2, 10.6], ink)
+        }
+        .Trash => {
+            stroke(mut c, [2.5, 4.5, 13.5, 4.5], ink)
+            stroke(mut c, [6.0, 4.5, 6.2, 2.5, 9.8, 2.5, 10.0, 4.5], ink)
+            stroke(mut c, [4.0, 4.5, 4.8, 13.5, 11.2, 13.5, 12.0, 4.5], ink)
+        }
+        .Pencil => {
+            stroke(mut c, [3.0, 13.0, 3.6, 10.2, 10.8, 3.0, 13.0, 5.2, 5.8, 12.4, 3.0, 13.0], ink)
+            stroke(mut c, [9.0, 4.8, 11.2, 7.0], ink)
+        }
+        .Folder => stroke(mut c, [2.0, 12.5, 2.0, 3.5, 6.2, 3.5, 7.8, 5.3, 14.0, 5.3, 14.0, 12.5, 2.0, 12.5], ink)
+        .Reload => {
+            ring(mut c, 8.0, 8.0, 5.0, 0.08, 0.86, ink)
+            stroke(mut c, [12.8, 2.6, 12.6, 5.4, 9.8, 5.2], ink)
+        }
+    }
+}
+
+/// The slanted page and the drop, on the 64 point grid of `docs/logo-dark.svg`.
+pub fn mark(mut c: ui.canvas.Ctx, size: f32, page: ui.Color, drop: ui.Color) {
+    let k = size / 64.0
+    let a = ui.canvas.Pt.new(5.0 * k, 6.0 * k)
+    let b = ui.canvas.Pt.new(18.0 * k, 6.0 * k)
+    let d = ui.canvas.Pt.new(39.0 * k, 58.0 * k)
+    let e = ui.canvas.Pt.new(26.0 * k, 58.0 * k)
+    c.tri_solid(a, b, d, page, 0)
+    c.tri_solid(a, d, e, page, 0)
+    // The drop: its tip, then a fan around the round part.
+    let ox: f32 = 47.0 * k
+    let oy: f32 = 32.0 * k
+    let r: f32 = 11.5 * k
+    let tip = ui.canvas.Pt.new(ox, 6.0 * k)
+    let mid = ui.canvas.Pt.new(ox, oy)
+    let last = ui.canvas.Pt.new(ox + r * std.f32.cos(-0.45), oy + r * std.f32.sin(-0.45))
+    c.tri_solid(tip, last, mid, drop, 0)
+    for i in 1..25u64 {
+        let t = -0.45 + (3.1415927 + 0.9) * i.to_f32() / 24.0
+        let next = ui.canvas.Pt.new(ox + r * std.f32.cos(t), oy + r * std.f32.sin(t))
+        c.tri_solid(mid, last, next, drop, 0)
+        last = next
+    }
+    c.tri_solid(tip, mid, last, drop, 0)
+}

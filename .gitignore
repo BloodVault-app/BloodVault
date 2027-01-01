@@ -1,0 +1,14 @@
+/dist/
+/.blood/
+/bench/vault/
+__pycache__/
+*.exe
+*.pdb
+*.db
+.env
+.env.*
+*.log
+CLAUDE.md
+AGENTS.md
+ROADMAP_*.md
+/tmp/

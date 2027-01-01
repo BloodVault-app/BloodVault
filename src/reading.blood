@@ -1,0 +1,81 @@
+/// Keep source offsets stable for task toggles and split-view scrolling.
+namespace vault.reading
+
+priv fn blank(mut out: std.bytes.Bytes, text: str, a: u64, z: u64) {
+    for i in a..z { out.push_byte(if text.byte(i) == '\n' { 10 } else { 32 }) }
+}
+
+priv fn block_id(text: str, at: u64, end: u64) -> bool {
+    let i = at + 1
+    while i < end {
+        let b = text.byte(i)
+        if !(b == '-' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { break }
+        i += 1
+    }
+    i > at + 1 && text[i..end].trim().is_empty()
+}
+
+/// Remove comments before collecting footnotes so hidden definitions stay hidden.
+pub fn visible(text: str) -> (str, Vec<(str, str)>) {
+    if !text.contains("%%") && !text.contains("^") { return (text.clone(), []) }
+    let notes: Vec<(str, str)> = []
+    let clean = filtered(text, true, mut notes)
+    if !clean.contains("[^") { return (clean, []) }
+    let body = filtered(clean, false, mut notes)
+    (body, move notes)
+}
+
+priv fn filtered(text: str, first: bool, mut notes: Vec<(str, str)>) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let fence = vault.scan.Fence {}
+    let kept: u64 = 0
+    let at: u64 = 0
+    let n = text.len()
+    while at < n {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        if fence.consume(text, at, end) { at = end + 1; continue }
+        let i = at
+        while i < end {
+            let b = text.byte(i)
+            if b == '\\' { i += 2; continue }
+            if b == 96 { i = vault.scan.skip_code(text, i, end); continue }
+            if first && b == '%' && i + 1 < end && text.byte(i + 1) == '%' {
+                let close = std.bytes.find(text, i + 2, n, "%%")
+                if close == n { i += 2; continue }
+                out.push_str(text[kept..i])
+                blank(mut out, text, i, close + 2)
+                i = close + 2
+                kept = i
+                if i > end { end = std.bytes.find_byte(text, i, n, '\n') }
+                continue
+            }
+            if first && b == '^' && (i == at || text.byte(i - 1) <= 32) && block_id(text, i, end) {
+                out.push_str(text[kept..i])
+                blank(mut out, text, i, end)
+                kept = end
+                break
+            }
+            if !first && b == '[' && i + 2 < end && text.byte(i + 1) == '^' {
+                let z = std.bytes.find_byte(text, i + 2, end, ']')
+                if z < end && z > i + 2 {
+                    let label = text[i + 2..z].clone()
+                    out.push_str(text[kept..i])
+                    if i == at && z + 1 < end && text.byte(z + 1) == ':' {
+                        notes.push((label, text[z + 2..end].trim()))
+                        blank(mut out, text, i, end)
+                        kept = end
+                        break
+                    }
+                    out.push_str("[$label] ")
+                    i = z + 1
+                    kept = i
+                    continue
+                }
+            }
+            i += 1
+        }
+        at = end + 1
+    }
+    out.push_str(text[kept..n])
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}

@@ -1,0 +1,1148 @@
+/// Does the work `vault.app` queues: the disk, the clipboard, the browser and the folder picker.
+namespace vault.work
+
+/// How wide text is in the font the window draws with.
+pub layer vault.page.Metrics.Host(host: u64): vault.page.Metrics needs { ui.WindowHost } {
+    fn width(text: str, face: u8, size: f32) -> f32 {
+        ui.WindowHost.measure_text(host, text, size, face.to_u64(), "")
+    }
+}
+
+priv fn plain(text: str) -> str { if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text.clone() } }
+
+/// `\\?\` paths come back from the system. The app shows and joins the ordinary form.
+pub fn tidy(path: str) -> str {
+    if path.starts_with("\\\\?\\") && !path.starts_with("\\\\?\\UNC\\") { path[4..path.len()].clone() } else { path.clone() }
+}
+
+priv fn config_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { "" } else { std.path.join(std.path.join(dir, "BloodVault"), "last-vault.txt") }
+}
+
+/// A pinned startup folder takes precedence over the last folder, even after opening a loose file.
+pub fn last_vault() -> str needs { std.sys.Fs, std.sys.Env } {
+    let file = config_file()
+    let dir = std.path.parent(file) ?? return ""
+    let pinned = saved_folder(std.path.join(dir, "default-vault.txt"))
+    if pinned.is_empty() { saved_folder(file) } else { pinned }
+}
+
+priv fn saved_folder(file: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(file, 4096) catch { std.sys.IoError { .. } => return "" }
+    let root = std.text.from_utf8_lossy(data.view_of()).trim()
+    if root.is_empty() { return "" }
+    let info = std.sys.Fs.stat(root) catch { std.sys.IoError { .. } => return "" }
+    if info.kind is .Dir { root } else { "" }
+}
+
+/// Remembering the folder is a convenience, so failing to is not an error worth a message.
+priv fn remember(root: str) needs { std.sys.Fs, std.sys.Env } {
+    let file = config_file()
+    if file.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(root))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+/// Past this many, tabs of the last visit are left closed.
+priv const TABS_KEPT: u64 = 20
+
+/// One file per vault, named after a hash of its folder.
+priv fn session_file(root: str) -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() || root.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "tabs-${std.hash.xxh64(root, 0)}.txt")
+}
+
+/// Writes down the open tabs, so the next visit starts with them. Failing to is no error.
+pub fn keep(root: str, session: str) needs { std.sys.Fs, std.sys.Env } {
+    let file = session_file(root)
+    if file.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(session))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+priv fn kept(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let file = session_file(root)
+    if file.is_empty() { return "" }
+    let data = std.sys.Fs.read_regular_bounded(file, 65536) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(data.view_of())
+}
+
+priv fn theme_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "theme.txt")
+}
+
+priv fn window_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "window.json")
+}
+
+/// Reads reasonable window dimensions, ignoring damaged or outdated settings.
+pub fn window_size(text: str) -> Option<(f32, f32)> {
+    let root = std.json.Cursor.new(text)
+    let w = (root.opt_f64("width") catch { std.json.Bad { .. } => .None }) ?? return .None
+    let h = (root.opt_f64("height") catch { std.json.Bad { .. } => .None }) ?? return .None
+    if w < 720.0 || h < 420.0 || w > 16384.0 || h > 16384.0 { return .None }
+    .Some((w.to_f32(), h.to_f32()))
+}
+
+pub fn window_size_kept() -> Option<(f32, f32)> needs { std.sys.Fs, std.sys.Env } {
+    let file = window_file()
+    if file.is_empty() { return .None }
+    let data = std.sys.Fs.read_regular_bounded(file, 256) catch { std.sys.IoError { .. } => return .None }
+    window_size(std.text.from_utf8_lossy(data.view_of()))
+}
+
+pub fn keep_window_size(w: f32, h: f32) needs { std.sys.Fs, std.sys.Env } {
+    if !(w >= 720.0 && h >= 420.0 && w <= 16384.0 && h <= 16384.0) { return }
+    let file = window_file()
+    if file.is_empty() { return }
+    let text = "{\"width\":${w.to_u64()},\"height\":${h.to_u64()}}\n"
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+/// Whether the light theme was picked the last time.
+pub fn light_kept() -> bool needs { std.sys.Fs, std.sys.Env } {
+    let file = theme_file()
+    if file.is_empty() { return false }
+    let data = std.sys.Fs.read_regular_bounded(file, 64) catch { std.sys.IoError { .. } => return false }
+    std.text.from_utf8_lossy(data.view_of()).trim() == "light"
+}
+
+priv fn keep_theme(light: bool) needs { std.sys.Fs, std.sys.Env } {
+    let file = theme_file()
+    if file.is_empty() { return }
+    let name: str = if light { "light\n" } else { "dark\n" }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(name))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+priv fn star_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "star.txt")
+}
+
+/// Days before the first request for a star, and between "Later" and the next one.
+priv const STAR_FIRST: u64 = 3
+priv const STAR_AGAIN: u64 = 30
+
+/// Reads the day from which to ask for a star. `never` and a day still to come mean no, and
+/// `.None` means no day is written down yet.
+pub fn star_due(text: str, today: u64) -> Option<bool> {
+    let kept = text.trim()
+    if kept == "never" { return .Some(false) }
+    let day = std.num.parse_u64(kept) ?? return .None
+    .Some(today >= day)
+}
+
+/// The number of whole days since 1970.
+priv fn today() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 86400000000000).to_u64() }
+
+priv fn keep_star(text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let file = star_file()
+    if file.is_empty() { return false }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("$text\n"))?
+    } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Whether to ask for a star in this session. The first run only writes down when to.
+pub fn star_wanted() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let file = star_file()
+    if file.is_empty() { return false }
+    let text = ""
+    if std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => return false } {
+        // A file that cannot be read may say never, so it counts as that.
+        let data = std.sys.Fs.read_regular_bounded(file, 64) catch { std.sys.IoError { .. } => return false }
+        text = std.text.from_utf8_lossy(data.view_of())
+    }
+    if star_due(text, today()) is .Some(due) { return due }
+    let _ = keep_star("${today() + STAR_FIRST}")
+    false
+}
+
+priv fn star(mut s: vault.app.State, reply: vault.app.StarReply) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, ui.desktop.Host } {
+    if reply == .Open {
+        // If the page did not open, the next session asks again.
+        ui.desktop.open_url(vault.app.REPOSITORY) catch { err => { s.say("The browser could not open that link: $err", true); return } }
+    }
+    let _ = keep_star(if reply == .Later { "${today() + STAR_AGAIN}" } else { "never" })
+}
+
+/// The plugins the user turned on in this vault, kept outside it, so a vault copied from
+/// someone else never arrives with its code already allowed.
+priv fn enabled_file(root: str) -> str needs { std.sys.Env } {
+    let dir = std.sys.config_dir() ?? ""
+    if dir.is_empty() || root.is_empty() { return "" }
+    std.path.join(std.path.join(dir, "BloodVault"), "plugins-${std.hash.xxh64(root, 0)}.txt")
+}
+
+priv fn enabled(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let file = enabled_file(root)
+    if file.is_empty() { return [] }
+    let data = std.sys.Fs.read_regular_bounded(file, 65536) catch { std.sys.IoError { .. } => return [] }
+    vault.plugins.listed(std.text.from_utf8_lossy(data.view_of()))
+}
+
+priv fn keep_enabled(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Env } {
+    let file = enabled_file(s.root)
+    if file.is_empty() { return }
+    let list = ""
+    for p in s.plugins { if p.on { list.push("${p.id}\n") } }
+    try {
+        if list.is_empty() {
+            if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+        } else {
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+            std.sys.Fs.write_atomic(file, std.bytes.of_str(list))?
+        }
+    } catch { std.sys.IoError { .. } => s.say("The list of plugins that are on could not be saved", true) }
+}
+
+/// Past this size a main.js is left alone.
+priv const PLUGIN_MAX: u64 = 8388608
+
+priv fn code_of(root: str, id: str) -> str needs { std.sys.Fs } { vault.disk.text(root, "${vault.plugins.FOLDER}/$id/main.js", PLUGIN_MAX) }
+
+priv fn data_of(root: str, id: str) -> str needs { std.sys.Fs } { vault.disk.text(root, "${vault.plugins.FOLDER}/$id/data.json", 1048576) }
+
+/// Asks a plugin that is on for its commands. One that cannot run is switched off.
+priv fn ask_commands(mut s: vault.app.State, i: u64) needs { std.sys.Fs, vault.plugins.Js } {
+    let id = s.plugins[i].id.clone()
+    let code = code_of(s.root, id)
+    try {
+        let got = vault.plugins.commands(code, data_of(s.root, id))?
+        s.plugins[i].commands = move got
+    } catch {
+        vault.plugins.Broke.Refused { why } => {
+            s.plugins[i].on = false
+            s.say("${s.plugins[i].name} cannot run here: $why", true)
+        }
+    }
+}
+
+/// Finds the plugins of the vault. Only those the user turned on run.
+pub fn find_plugins(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Env, vault.plugins.Js } {
+    let on = enabled(s.root)
+    let found: Vec<vault.plugins.Plugin> = []
+    for id in vault.disk.folders(s.root, vault.plugins.FOLDER) {
+        let manifest = vault.disk.text(s.root, "${vault.plugins.FOLDER}/$id/manifest.json", 65536)
+        if manifest.is_empty() { continue }
+        let allowed = false
+        for x in on { if x == id { allowed = true } }
+        found.push(vault.plugins.Plugin { id: id.clone(), name: vault.plugins.name_of(manifest, id), on: allowed })
+    }
+    s.plugins = move found
+    for i in 0..s.plugins.len() { if s.plugins[i].on { ask_commands(mut s, i) } }
+}
+
+priv fn toggle_plugin(mut s: vault.app.State, id: str) needs { std.sys.Fs, std.sys.Env, vault.plugins.Js } {
+    for i in 0..s.plugins.len() {
+        if s.plugins[i].id != id { continue }
+        s.plugins[i].on = !s.plugins[i].on
+        s.plugins[i].commands = []
+        if s.plugins[i].on {
+            ask_commands(mut s, i)
+            if s.plugins[i].on { s.say("${s.plugins[i].name} is on: ${s.plugins[i].commands.len()} commands in Ctrl+P") }
+        } else { s.say("${s.plugins[i].name} is off") }
+        keep_enabled(mut s)
+        return
+    }
+}
+
+priv fn run_plugin(mut s: vault.app.State, id: str, command: str) needs { std.sys.Fs, vault.plugins.Js } {
+    if s.tabs.is_empty() { return }
+    let i = s.active
+    let text = s.tabs[i].buf.text.clone()
+    let (a, z) = s.tabs[i].buf.selection()
+    let code = code_of(s.root, id)
+    try {
+        let ran = vault.plugins.run(code, data_of(s.root, id), command, s.tabs[i].path, text[0..a].clone(), text[a..z].clone(), text[z..text.len()].clone())?
+        s.take_plugin(ran)
+    } catch { vault.plugins.Broke.Refused { why } => s.say("The plugin stopped: $why", true) }
+}
+
+/// Restores a saved camera only when every coordinate is finite and the zoom is usable.
+priv fn restore_camera(mut v: vault.canvas.View, text: str) {
+    let c = std.json.Cursor.new(text)
+    let x = (c.opt_f64("cx") catch { std.json.Bad { .. } => .None }) ?? return
+    let y = (c.opt_f64("cy") catch { std.json.Bad { .. } => .None }) ?? return
+    let z = (c.opt_f64("zoom") catch { std.json.Bad { .. } => .None }) ?? return
+    let (cx, cy, zoom) = (x.to_f32(), y.to_f32(), z.to_f32())
+    if !std.f32.is_finite(cx) || !std.f32.is_finite(cy) || !std.f32.is_finite(zoom) || zoom < vault.canvas.MIN_ZOOM || zoom > vault.canvas.MAX_ZOOM { return }
+    v.cx = cx
+    v.cy = cy
+    v.zoom = zoom
+    v.fit = false
+}
+
+/// Opens the tabs `session` lists. Only files the vault holds are opened.
+pub fn restore(mut s: vault.app.State, session: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
+    let front: u64 = 0
+    // Workspace state belongs to the vault, including when it has no open tabs.
+    // Older sessions have no sidebar entry and keep the original open default.
+    s.side_open = true
+    for line in session.split("\n") {
+        if line == "@side\tclosed" { s.side_open = false }
+        else if line == "@side\topen" { s.side_open = true }
+    }
+    // Where each note was left comes first, so the tabs open there.
+    for line in session.split("\n") {
+        if !line.starts_with("@\t") { continue }
+        let y: f32 = 0.0
+        let i: u64 = 2
+        while i < line.len() && line.byte(i) >= '0' && line.byte(i) <= '9' && i < 10 {
+            y = y * 10.0 + (line.byte(i) - '0').to_f32()
+            i += 1
+        }
+        if i + 1 < line.len() && line.byte(i) == '\t' { s.keep_place(line[i + 1..line.len()].clone(), y) }
+    }
+    let camera_tab: Option<u64> = .None
+    for line in session.split("\n") {
+        if line.starts_with("@camera\t") {
+            if camera_tab is .Some(i) { restore_camera(mut s.tabs[i].canvas_view, line[8..line.len()].clone()) }
+            camera_tab = .None
+            continue
+        }
+        camera_tab = .None
+        if line.starts_with("@") { continue }
+        if s.tabs.len() >= TABS_KEPT { break }
+        if line.len() < 3 || line.byte(1) != '\t' { continue }
+        let path: str = line[2..line.len()].clone()
+        if s.ix.find_path(path) is .None && !s.canvases.contains(path) { continue }
+        let mark = line.byte(0)
+        let mode: vault.app.Mode = if mark == 'w' || mark == 'W' { .Write } else if mark == 's' || mark == 'S' { .Split } else { .Read }
+        // 0.7.1 could record the launch note twice. Preserve the selected view.
+        if s.tab_of(path) is .Some(i) {
+            if mark >= 'A' && mark <= 'Z' {
+                front = i
+                if s.tabs[i].canvas.is_none() { s.tabs[i].mode = mode }
+                else { camera_tab = .Some(i) }
+            }
+            continue
+        }
+        let d = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => continue }
+        if mark >= 'A' && mark <= 'Z' { front = s.tabs.len() }
+        if vault.path.is_canvas(path) {
+            if vault.canvas.parse(d.text) is .Some(board) {
+                s.show_canvas(path, board, true, false)
+                s.tabs[s.active].saved = d.text.clone()
+                s.tabs[s.active].stamp = d.stamp
+                s.tabs[s.active].crlf = d.crlf
+                s.tabs[s.active].bom = d.bom
+                s.tabs[s.active].read_only = d.read_only
+                camera_tab = .Some(s.active)
+            }
+            continue
+        }
+        learn(mut s, path, d.text)
+        s.show(path, d, true, .None, false, .Some(mode))
+    }
+    if s.tabs.is_empty() { return }
+    // A new vault queues its first note. The tabs of last time take its place.
+    let rest: Vec<vault.app.Job> = []
+    let queued = std.mem.replace(mut s.jobs, [])
+    for job in move queued {
+        match move job {
+            .Read { path: _, fresh: _, line: _, visit: _ } => {}
+            other => rest.push(move other)
+        }
+    }
+    s.jobs = move rest
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].canvas is .Some(_) { s.want_canvas_pictures(i) }
+    }
+    s.front(front)
+}
+
+/// Runs every queued job. Returns whether there were any.
+pub fn run(mut s: vault.app.State, host: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
+    for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
+    if clock(mut s) is .Some(now) {
+        s.now = .Some(now)
+        let date = "${now.date}"
+        if s.date_key != date { s.date_key = date; s.ix_rev += 1 }
+    }
+    if s.jobs.is_empty() { return false }
+    // A job may queue another, such as picking a folder and then reading it.
+    while !s.jobs.is_empty() {
+        // Release pictures evicted by the jobs before, so a new image can take the slot.
+        for slot in std.mem.replace(mut s.dropped, []) { let _ = ui.WindowHost.release_image(host, slot) }
+        let jobs = std.mem.replace(mut s.jobs, [])
+        for job in move jobs { one(mut s, move job, host) }
+    }
+    true
+}
+
+priv fn one(mut s: vault.app.State, move job: vault.app.Job, host: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js } {
+    match job {
+        .Toggle(id) => toggle_plugin(mut s, id)
+        .Theme => keep_theme(s.light)
+        .Star(reply) => star(mut s, reply)
+        .Plugin { id, command } => run_plugin(mut s, id, command)
+        .PickFolder => {
+            if s.dirty_tabs() > 0 { s.say("Save your changes before opening another folder", true); return }
+            let opts = ui.desktop.OpenFileOptions { title: .Some("Open a folder of notes"), can_choose_files: false, can_choose_directories: true }
+            let picked = ui.desktop.open_files(opts) catch { err => { s.say("The folder picker could not open: $err", true); .None } }
+            if picked is .Some(paths) && paths.len() > 0 { load(mut s, paths[0]) }
+        }
+        .Load(root) => {
+            let (folder, note) = launch_target(root)
+            load(mut s, folder)
+            if !note.is_empty() && s.root == folder {
+                if s.ix.find_path(note) is .Some(id) {
+                    let path = s.ix.notes[id.to_u64()].path.clone()
+                    s.open(path, true, .None, true)
+                } else { s.say("The selected note could not be read", true) }
+            }
+        }
+        .Read { path, fresh, line, visit } => {
+            // The vault's first note and a shell launch can queue the same read.
+            // Saving by path requires a single buffer even when both were queued.
+            if s.tab_of(path).is_some() {
+                s.open(path, fresh, line, visit)
+                return
+            }
+            let d = vault.disk.open(s.root, path) catch {
+                std.sys.IoError { kind, path: _ } => {
+                    s.say("${vault.path.stem(path)} could not be opened: $kind", true)
+                    return
+                }
+            }
+            if vault.path.is_canvas(path) {
+                if vault.canvas.parse(d.text) is .Some(board) {
+                    s.show_canvas(path, board, fresh, visit)
+                    s.tabs[s.active].saved = d.text.clone()
+                    s.tabs[s.active].stamp = d.stamp
+                    s.tabs[s.active].crlf = d.crlf
+                    s.tabs[s.active].bom = d.bom
+                    s.tabs[s.active].read_only = d.read_only
+                    s.want_canvas_pictures(s.active)
+                }
+                else { s.say("${vault.path.stem(path)} is not a canvas that can be read", true) }
+                return
+            }
+            learn(mut s, path, d.text)
+            s.show(path, d, fresh, line, visit, .None)
+        }
+        .Save { path, force } => if vault.path.is_canvas(path) { save_canvas(mut s, path, force, true) }
+            else { let _ = save(mut s, path, force, false) }
+        .Autosave(path) => if s.tab_of(path) is .Some(i) && s.tabs[i].dirty { let _ = save(mut s, path, false, true) }
+        .CloseSaved(path) => if s.tab_of(path) is .Some(i) {
+            if s.tabs[i].dirty { s.ask_unsaved(i) } else { s.close_tab(i) }
+        }
+        .Create { path, text, cursor } => match vault.disk.create(s.root, path, text) {
+            .Done(stamp) => {
+                s.dialog = .None
+                learn(mut s, path, text)
+                let d = vault.disk.Doc { text: text.clone(), stamp }
+                s.show(path, d, false, .None, true, .Some(.Write))
+                if cursor is .Some(at) { s.tabs[s.active].buf.place(at, false) }
+                s.grab = true
+                s.say("Created ${vault.path.stem(path)}")
+            }
+            .Failed(why) => s.name_error(why)
+            .Conflict => {}
+        }
+        .FolderChange { old, name, remove } => folder_change(mut s, old, name, remove)
+        .Rename { from, to } => rename(mut s, from, to)
+        .Reload(path) => {
+            let d = vault.disk.open(s.root, path) catch {
+                std.sys.IoError { kind, path: _ } => { s.say("${vault.path.stem(path)} could not be read: $kind", true); return }
+            }
+            if vault.path.is_canvas(path) && s.tab_of(path) is .Some(i) {
+                if vault.canvas.parse(d.text).is_none() { s.say("Canvas cannot be read", true); return }
+                s.tabs[i].dirty = false
+                s.tabs[i].held = false
+                follow_disk(mut s)
+                return
+            }
+            learn(mut s, path, d.text)
+            if s.tab_of(path) is .Some(i) { s.tabs[i].take(d); if i == s.active { s.suggest = .None } }
+        }
+        .Picture(path) => picture(mut s, path, host)
+        .Refresh => refresh(mut s)
+        .Tick { path, line, text, done } => tick(mut s, path, line, text, done)
+        .Today => if clock(mut s) is .Some(now) { s.today(now) }
+        .Insert(path) => if clock(mut s) is .Some(now) { s.insert_template(path, now) }
+        .Trash(path) => {
+            if s.tab_of(path) is .Some(i) && (s.tabs[i].dirty || s.tabs[i].held) {
+                s.dialog = .None
+                s.say("Resolve unsaved changes before deleting this note", true)
+                return
+            }
+            if vault.disk.trash(s.root, path) is .Some(why) { s.say("Not deleted: $why", true); return }
+            s.forget(path)
+            s.say("Moved ${vault.path.stem(path)} to ${vault.disk.TRASH}")
+        }
+        .Url(url) => {
+            if !vault.path.is_web_url(url) { return }
+            ui.desktop.open_url(url) catch { err => s.say("The browser could not open that link: $err", true) }
+        }
+        .Copy(text) => if !ui.engine.host_clipboard_write(host, text) { s.say("The clipboard is busy, nothing was copied", true) }
+        .Paste => {
+            let png = clipboard_png() catch { err => {
+                if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
+                else { s.say("Could not read the clipboard: $err", true) }
+                return
+            } }
+            if png is .Some(bytes) && !bytes.is_empty() { paste_picture(mut s, bytes.view_of()) }
+            else if ui.engine.host_clipboard_read(host) is .Some(text) { s.paste(text) }
+        }
+        .History(path) => {
+            let rows: Vec<vault.app.Action> = []
+            for slot in vault.history.list(s.root, path, vault.history.slot()) {
+                rows.push(vault.app.Action { title: vault.history.label(slot), hint: "Restore as a new note", plugin: "", command: "recover/$slot" })
+            }
+            s.submenu("Recover a copy", move rows)
+        }
+        .Recover { path, slot } => {
+            if vault.history.read(s.root, path, slot) is .Some(text) {
+                let stem = vault.path.without_extension(path)
+                let suffix = " recovered $slot.md"
+                let limit = stem.len() - vault.path.file_name(stem).len() + 240 - suffix.len()
+                let end = std.text.floor_char_boundary(stem, std.num.min(stem.len(), limit))
+                let name = "${stem[0..end]}$suffix"
+                s.jobs.push(.Create { path: name, text, cursor: .None })
+            } else { s.say("Recovery copy unavailable", true) }
+        }
+        .PasteCanvas { path, x, y, zoom } => paste_canvas(mut s, path, x, y, zoom)
+        .CanvasSave { path } => save_canvas(mut s, path)
+        .CanvasUndo { path, redo } => canvas_undo(mut s, path, redo)
+        .Search => search(mut s)
+        .Quit => if s.dirty_tabs() == 0 { s.done = true }
+            else if s.dialog is .None { s.dialog = .Unsaved(.None) }
+    }
+}
+
+/// JSON patch operations turning `old` into the geometry and deletions in `current`.
+priv fn canvas_ops(old: vault.canvas.Board, current: vault.canvas.Board) -> str {
+    let ops = ""
+    for n in old.nodes {
+        if current.find(n.id) is .Some(j) {
+            let m = current.nodes[j]
+            if n.x != m.x || n.y != m.y || n.width != m.width || n.height != m.height {
+                if !ops.is_empty() { ops.push(",") }
+                ops.push("{\"id\":${std.json.encode(n.id.clone())},\"x\":${m.x},\"y\":${m.y},\"width\":${m.width},\"height\":${m.height}}")
+            }
+        } else {
+            if !ops.is_empty() { ops.push(",") }
+            ops.push("{\"id\":${std.json.encode(n.id.clone())},\"delete\":true}")
+        }
+    }
+    ops
+}
+
+/// Restores the last canvas snapshot and writes it to disk immediately.
+priv fn canvas_undo(mut s: vault.app.State, path: str, redo: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let i = s.tab_of(path) ?? return
+    if s.tabs[i].canvas is .None || s.tabs[i].read_only { return }
+    if s.tabs[i].dirty { s.say("Resolve unsaved canvas changes first", true); return }
+    let depth = if redo { s.tabs[i].canvas_redo.len() } else { s.tabs[i].canvas_undo.len() }
+    if depth == 0 { return }
+    let at = depth - 1
+    let target: str = if redo {
+        let got = s.tabs[i].canvas_redo[at].clone()
+        got
+    } else {
+        let got = s.tabs[i].canvas_undo[at].clone()
+        got
+    }
+    let board = vault.canvas.parse(target.clone()) ?? return
+    let current = s.tabs[i].saved.clone()
+    let doc = vault.disk.Doc { text: target.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+    match vault.disk.save(s.root, path, doc, false, true) {
+        .Done(stamp) => {
+            if redo {
+                let _ = s.tabs[i].canvas_redo.remove(at) catch { NotFound {} => return }
+                s.tabs[i].canvas_undo.push(current)
+                if s.tabs[i].canvas_undo.len() > vault.app.CANVAS_UNDO_MAX {
+                    let _ = s.tabs[i].canvas_undo.remove(0) catch { NotFound {} => return }
+                }
+            } else {
+                let _ = s.tabs[i].canvas_undo.remove(at) catch { NotFound {} => return }
+                s.tabs[i].canvas_redo.push(current)
+            }
+            s.tabs[i].saved = target
+            s.tabs[i].stamp = stamp
+            s.tabs[i].canvas = .Some(move board)
+            let v = s.tabs[i].canvas_view
+            v.clear_selection()
+            s.tabs[i].canvas_view = move v
+            s.canvas_dirty = true
+            s.want_canvas_pictures(i)
+        }
+        .Conflict => s.say("Canvas changed on disk; refresh and try again", true)
+        .Failed(why) => s.say("Could not save canvas: $why", true)
+    }
+}
+
+/// Writes the geometry and deletions of a canvas to its JSON file, preserving other fields.
+priv fn save_canvas(mut s: vault.app.State, path: str, force: bool = false, manual: bool = false) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, vault.plugins.Js } {
+    let i = s.tab_of(path) ?? return
+    if s.tabs[i].canvas is .None || s.tabs[i].read_only { return }
+    let raw = s.tabs[i].saved.clone()
+    let current = s.tabs[i].canvas ?? vault.canvas.Board {}
+    let old = vault.canvas.parse(raw) ?? vault.canvas.Board {}
+    let ops = canvas_ops(old, current)
+    if ops.is_empty() { s.tabs[i].dirty = false; s.tabs[i].held = false; return }
+    s.tabs[i].dirty = true
+    s.tabs[i].held = true
+    let updated = vault.canvas.edit_json(raw, "[$ops]") ?? { s.say("The canvas cannot be safely updated", true); return }
+    let doc = vault.disk.Doc { text: updated.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+    match vault.disk.save(s.root, path, doc, force, true) {
+        .Done(stamp) => {
+            s.tabs[i].dirty = false
+            s.tabs[i].held = false
+            s.tabs[i].saved = updated
+            s.tabs[i].stamp = stamp
+        }
+        .Conflict => if manual { s.dialog = .Conflict(path.clone()) } else { s.say("Canvas changed on disk. Press Ctrl+S to choose which version to keep", true) }
+        .Failed(why) => s.say("Could not save canvas: $why", true)
+    }
+}
+
+/// Prefer the desktop host. Linux can also read PNGs with wl-paste or xclip.
+priv fn clipboard_png() -> Option<Vec<u8>> needs { ui.desktop.Host, vault.plugins.Js } fails { ui.desktop.Error } {
+    let png = ui.desktop.clipboard_read_png() catch { err => {
+        if !std.os.linux() { fail err }
+        .None
+    } }
+    if png is .None && std.os.linux() { return vault.canvas.linux_clipboard_png() }
+    move png
+}
+
+/// Add one PNG attachment and node, keeping the existing Canvas JSON intact.
+priv fn paste_canvas(mut s: vault.app.State, path: str, x: f32, y: f32, zoom: f32) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, ui.desktop.Host, vault.plugins.Js } {
+    let i = s.tab_of(path) ?? return
+    if s.tabs[i].canvas is .None || s.tabs[i].read_only { s.say("This canvas cannot be edited", true); return }
+    let current = vault.disk.open(s.root, path) catch { std.sys.IoError { .. } => { s.say("Canvas could not be read; refresh and try again", true); return } }
+    if current.stamp != s.tabs[i].stamp { s.say("Canvas changed on disk; refresh and try again", true); return }
+    let png = clipboard_png() catch { err => { s.say("Clipboard unavailable: $err", true); return } }
+    let bytes = png ?? { s.say("The clipboard has no supported image", true); return }
+    if bytes.len() > vault.disk.MAX_PICTURE_BYTES { s.say("The clipboard image is too large", true); return }
+    let img = image.decode(bytes.view_of(), image.Caps { max_pixels: 40_000_000 }) catch { err => { s.say("The clipboard image could not be read: $err", true); return } }
+    let (iw, ih) = (img.w.to_f32(), img.h.to_f32())
+    if iw <= 0.0 || ih <= 0.0 { return }
+    // Give the image a useful on-screen size at the current zoom. Canvas units can
+    // be far smaller than screen pixels when a large board is zoomed out.
+    let scale = std.num.min(1.0, 600.0 / std.num.max(iw, ih)) / std.num.max(zoom, vault.canvas.MIN_ZOOM)
+    let (width, height) = (std.num.max((iw * scale).floor().to_i64(), 1), std.num.max((ih * scale).floor().to_i64(), 1))
+    let (left, top) = ((x - width.to_f32() / 2.0).floor().to_i64(), (y - height.to_f32() / 2.0).floor().to_i64())
+    let folder = vault.path.folder(path)
+    let base = std.hash.xxh64(bytes.view_of(), 0)
+    for attempt in 0..100 {
+        let file = "Pasted image $base-$attempt.png"
+        let rel = if folder.is_empty() { file.clone() } else { "$folder/$file" }
+        let id = "bv-$base-$attempt"
+        if s.tabs[i].canvas is .Some(b) {
+            if b.nodes.len() >= vault.canvas.MAX_NODES { s.say("This canvas has too many nodes", true); return }
+            if b.find(id) is .Some(_) { continue }
+        }
+        let node = "{\"id\":\"$id\",\"type\":\"file\",\"file\":${std.json.encode(rel.clone())},\"x\":$left,\"y\":$top,\"width\":$width,\"height\":$height}"
+        // Include any moves/deletes that have not been flushed yet, so pasting cannot
+        // overwrite them with the older JSON still in `saved`.
+        let base = s.tabs[i].saved.clone()
+        let saved_board = vault.canvas.parse(base) ?? vault.canvas.Board {}
+        let live_board = s.tabs[i].canvas ?? vault.canvas.Board {}
+        let pending = canvas_ops(saved_board, live_board)
+        if !pending.is_empty() {
+            base = vault.canvas.edit_json(base, "[$pending]") ?? { s.say("The canvas cannot be safely updated", true); return }
+        }
+        let updated = vault.canvas.append_json(base, node)
+        let text = updated ?? { s.say("The canvas cannot be safely updated", true); return }
+        let board = vault.canvas.parse(text) ?? { s.say("The canvas cannot be safely updated", true); return }
+        if !vault.disk.create_picture(s.root, rel, bytes.view_of()) { continue }
+        let doc = vault.disk.Doc { text: text.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+        match vault.disk.save(s.root, path, doc, false, true) {
+            .Done(stamp) => {
+                s.tabs[i].dirty = false
+                s.tabs[i].held = false
+                s.tabs[i].remember_canvas(base.clone())
+                s.tabs[i].saved = text
+                s.tabs[i].stamp = stamp
+                s.tabs[i].canvas = .Some(move board)
+                // A paste lands at a place on screen. Keep the camera where it is
+                // instead of fitting the board again around the new node.
+                s.tabs[i].canvas_view.fit = false
+                s.files.push(rel.clone())
+                // The window holds at most 256 uploaded pictures. Make room by dropping an
+                // off-screen picture before asking for the new texture, so a visible image
+                // does not go blank when the paste reuses its slot.
+                if s.pictures.len() >= vault.app.CANVAS_PICTURES_KEPT {
+                    let (pw, ph) = s.graph_size()
+                    let cv = s.tabs[i].canvas_view
+                    let visible: std.Set<str> = std.Set.new()
+                    let open_live = std.mem.replace(mut s.tabs[i].canvas, .None)
+                    if move open_live is .Some(live) {
+                        for n in live.nodes {
+                            if n.kind != .File || !vault.path.is_picture(n.file) { continue }
+                            let (sx0, sy0) = cv.screen(n.x, n.y, pw, ph)
+                            let (sx1, sy1) = cv.screen(n.x + n.width, n.y + n.height, pw, ph)
+                            if sx1 < 0.0 || sy1 < 0.0 || sx0 > pw || sy0 > ph { continue }
+                            if vault.path.find_picture(s.files, folder, n.file) is .Some(found) { visible.insert(found) }
+                        }
+                        s.tabs[i].canvas = .Some(move live)
+                    }
+                    let victim: Option<u64> = .None
+                    for j in 0..s.pictures.len() {
+                        if s.pictures[j].slot != 0 && !visible.contains(s.pictures[j].path) { victim = .Some(j); break }
+                    }
+                    if victim is .None {
+                        for j in 0..s.pictures.len() {
+                            if s.pictures[j].slot != 0 { victim = .Some(j); break }
+                        }
+                    }
+                    if victim is .Some(j) {
+                        s.dropped.push(s.pictures[j].slot)
+                        let _ = s.pictures.remove(j) catch { NotFound {} => vault.app.Picture { path: "" } }
+                        s.pic_rev += 1
+                    }
+                }
+                s.pictures.push(vault.app.Picture { path: rel.clone() })
+                s.jobs.push(.Picture { path: rel })
+                s.say("Image added to canvas")
+                return
+            }
+            .Conflict => { vault.disk.remove_picture(s.root, rel); s.say("Canvas changed on disk; refresh and try again", true); return }
+            .Failed(why) => { vault.disk.remove_picture(s.root, rel); s.say("Could not save canvas: $why", true); return }
+        }
+    }
+    s.say("Could not create an image attachment", true)
+}
+
+/// Longest side of an uploaded picture. Larger ones are averaged down first.
+priv const PICTURE_SIDE: u64 = 1600
+
+/// Reads a picture of the vault and hands it to the window.
+priv fn picture(mut s: vault.app.State, path: str, host: u64) needs { std.sys.Fs, ui.WindowHost } {
+    let data = vault.disk.read_picture(s.root, path) catch {
+        std.sys.IoError { .. } => { s.say("${vault.path.file_name(path)} could not be read", true); return }
+    }
+    let img = image.decode(data.view_of(), image.Caps { max_pixels: 40_000_000 }) catch {
+        err => { s.say("${vault.path.file_name(path)} is not a picture that can be shown: $err", true); return }
+    }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    if w == 0 || h == 0 { return }
+    let k = (std.num.max(w, h) + PICTURE_SIDE - 1) / PICTURE_SIDE
+    let slot = if k <= 1 { ui.WindowHost.image(host, 0, img.pixels.view_of(), w, h) } else {
+        let small = shrink(img.pixels.view_of(), w, h, k)
+        ui.WindowHost.image(host, 0, small.view_of(), std.num.max(w / k, 1), std.num.max(h / k, 1))
+    }
+    if slot != 0 { s.picture_ready(path, slot, w.to_f32(), h.to_f32()) }
+}
+
+/// Averages every `k` by `k` block of RGBA pixels.
+priv fn shrink(px: [u8], w: u64, h: u64, k: u64) -> Vec<u8> {
+    let nw = std.num.max(w / k, 1)
+    let nh = std.num.max(h / k, 1)
+    let out: Vec<u8> = Vec.with_capacity(nw * nh * 4)
+    for y in 0..nh {
+        for x in 0..nw {
+            for c in 0..4 {
+                let sum: u64 = 0
+                let n: u64 = 0
+                for dy in 0..k {
+                    let yy = y * k + dy
+                    if yy >= h { break }
+                    for dx in 0..k {
+                        let xx = x * k + dx
+                        if xx >= w { break }
+                        sum += px[(yy * w + xx) * 4 + c].to_u64()
+                        n += 1
+                    }
+                }
+                out.push((sum / std.num.max(n, 1)).to_u8())
+            }
+        }
+    }
+    out
+}
+
+/// Puts `text` in the index when it differs from what is there.
+priv fn learn(mut s: vault.app.State, path: str, text: str) needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth } {
+    if s.ix.find_path(path) is .Some(id) && plain(s.ix.notes[id.to_u64()].text) == text { return }
+    let original: Option<std.time.DateTime> = if s.ix.find_path(path) is .Some(id) { s.ix.notes[id.to_u64()].created } else { .None }
+    s.ix.put(path, text.clone())
+    if s.ix.find_path(path) is .Some(id) && vault.path.resolve(s.root, path) is .Some(full) {
+        s.ix.notes[id.to_u64()].created = if original is .Some(_) { original } else { vault.disk.created(s.root, path) }
+        s.ix.notes[id.to_u64()].modified = vault.disk.modified(full)
+        let stat = std.sys.Fs.stat(full) catch { std.sys.IoError { .. } => { s.ix_rev += 1; return } }
+        s.ix.notes[id.to_u64()].bytes = stat.len
+    }
+    s.ix_rev += 1
+}
+
+/// Explorer supplies backslashes. Split on portable separators but keep the original
+/// spelling of the vault path so folder and file launches share one session.
+priv fn launch_parent(path: str) -> Option<str> {
+    let portable = if std.os.windows() { std.text.replace_ascii_byte(path, '\\', '/') } else { path.clone() }
+    let parent = std.path.parent(portable) ?? return .None
+    if std.os.windows() && parent.len() == 2 && parent.ends_with(":") && portable.len() >= 3 {
+        return .Some(path[0..3].clone())
+    }
+    .Some(path[0..parent.len()].clone())
+}
+
+/// A note belongs to the nearest Obsidian vault, or its own directory.
+pub fn launch_target(input: str) -> (str, str) needs { std.sys.Fs } {
+    if !vault.path.is_markdown(input) { return (input.clone(), "") }
+    let info = std.sys.Fs.stat(input) catch { std.sys.IoError { .. } => return (input.clone(), "") }
+    if !(info.kind is .File) { return (input.clone(), "") }
+    let parent = launch_parent(input) ?? return (input.clone(), "")
+    let folder = parent.clone()
+    let file = vault.path.file_name(std.text.replace_ascii_byte(input, '\\', '/'))
+    let rel = file.clone()
+    while !folder.is_empty() {
+        let marker = std.path.join(folder, ".obsidian")
+        let found = std.sys.Fs.exists(marker) catch { std.sys.IoError { .. } => false }
+        if found { return (folder, rel) }
+        let up = launch_parent(folder) ?? break
+        if up == folder { break }
+        let name = vault.path.file_name(std.text.replace_ascii_byte(folder, '\\', '/'))
+        rel = "$name/$rel"
+        folder = up
+    }
+    (parent, file)
+}
+
+priv fn load(mut s: vault.app.State, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, vault.plugins.Js } {
+    let got = vault.disk.load(root) catch {
+        std.sys.IoError { kind, path: _ } => {
+            s.loading = false
+            s.say("That folder could not be read: $kind", true)
+            return
+        }
+    }
+    let known = s.root == root
+    s.editorial = vault.disk.setting(root, ".obsidian/appearance.json").contains("\"aeros-editorial\"")
+    s.setup = settings(root)
+    s.loaded(root, got)
+    find_plugins(mut s)
+    if !known {
+        let _ = vault.history.list(root, "", vault.history.slot())
+        remember(root)
+        if s.tabs.is_empty() { restore(mut s, kept(root)) }
+    }
+    follow_disk(mut s)
+}
+
+/// Open notes nobody has touched follow the disk. Edited ones keep their text.
+priv fn follow_disk(mut s: vault.app.State) needs { std.sys.Fs } {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].dirty { continue }
+        let d = vault.disk.open(s.root, s.tabs[i].path) catch { std.sys.IoError { .. } => continue }
+        if d.stamp == s.tabs[i].stamp { continue }
+        if s.tabs[i].canvas is .Some(_) {
+            if vault.path.is_canvas(s.tabs[i].path) {
+                if vault.canvas.parse(d.text) is .Some(board) {
+                    s.tabs[i].canvas_undo.clear()
+                    s.tabs[i].canvas_redo.clear()
+                    s.tabs[i].canvas_view = vault.canvas.View {}
+                    s.tabs[i].crlf = d.crlf
+                    s.tabs[i].bom = d.bom
+                    s.tabs[i].read_only = d.read_only
+                    s.tabs[i].canvas = .Some(move board)
+                    s.want_canvas_pictures(i)
+                    s.canvas_dirty = true
+                    s.tabs[i].stamp = d.stamp
+                    s.tabs[i].saved = d.text.clone()
+                }
+            }
+        } else { s.tabs[i].take(d); if i == s.active { s.suggest = .None } }
+    }
+}
+
+/// The daily note and template settings Obsidian keeps in the vault. They are only read.
+priv fn settings(root: str) -> vault.daily.Setup needs { std.sys.Fs } {
+    let daily = vault.disk.setting(root, ".obsidian/daily-notes.json")
+    let set = vault.daily.setup(daily, vault.disk.setting(root, ".obsidian/templates.json"))
+    let templater = vault.disk.setting(root, ".obsidian/plugins/templater-obsidian/data.json")
+    let settings = std.json.Cursor.new(templater)
+    if (settings.opt_str("templates_folder") catch { std.json.Bad { .. } => .None }) is .Some(folder) && !folder.trim().is_empty() { set.templates = folder }
+    set.calendar(vault.disk.setting(root, ".obsidian/plugins/calendar/data.json"), vault.disk.setting(root, ".obsidian/plugins/periodic-notes/data.json"))
+    set
+}
+
+/// The date and time here.
+priv fn clock(mut s: vault.app.State) -> Option<std.time.DateTime> needs { std.sys.Clock } {
+    let now = std.time.local(std.sys.Clock.wall()) catch {
+        std.sys.IoError { .. } => { s.say("The date of this computer could not be read", true); return .None }
+    }
+    .Some(now)
+}
+
+/// Notices what other programs did to the folder.
+priv fn refresh(mut s: vault.app.State) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth } {
+    if s.root.is_empty() { return }
+    // A folder that cannot be read right now is left as it was.
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return }
+    s.setup = settings(s.root)
+    let same = got.index.len() == s.ix.len() && got.index.folders == s.ix.folders && got.pictures == s.files && got.skipped.len() == s.skipped && got.canvases == s.canvases
+    let i: u64 = 0
+    while same && i < got.index.len() {
+        if s.ix.find_path(got.index.notes[i].path) is .Some(id) {
+            let previous = s.ix.notes[id.to_u64()]
+            same = previous.path == got.index.notes[i].path && previous.modified == got.index.notes[i].modified
+                && previous.bytes == got.index.notes[i].bytes && plain(previous.text) == plain(got.index.notes[i].text)
+        } else { same = false }
+        i += 1
+    }
+    if same { if !s.canvases.is_empty() { follow_disk(mut s) }; return }
+    s.loaded(s.root.clone(), got)
+    follow_disk(mut s)
+}
+
+priv fn save(mut s: vault.app.State, path: str, force: bool, auto: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth } {
+    let i = s.tab_of(path) ?? s.tabs.len()
+    if i >= s.tabs.len() { return false }
+    if s.tabs[i].canvas.is_some() { return false }
+    let text = s.tabs[i].buf.text.clone()
+    let d = vault.disk.Doc { text: text.clone(), crlf: s.tabs[i].crlf, bom: s.tabs[i].bom, read_only: s.tabs[i].read_only, stamp: s.tabs[i].stamp }
+    match vault.disk.save(s.root, path, d, force) {
+        .Done(stamp) => {
+            s.tabs[i].stamp = stamp
+            s.tabs[i].saved = text.clone()
+            s.tabs[i].touch()
+            s.tabs[i].held = false
+            learn(mut s, path, text)
+            if !auto { s.say("Saved ${vault.path.stem(path)}") }
+            true
+        }
+        .Conflict => {
+            s.tabs[i].held = true
+            if auto { s.say("${vault.path.stem(path)} changed on disk. Press Ctrl+S to choose which version to keep", true) }
+            else { s.dialog = .Conflict(path.clone()) }
+            false
+        }
+        .Failed(why) => { s.tabs[i].held = true; s.say("Not saved: $why", true); false }
+    }
+}
+
+/// Flips a task box from the list, through the tab when the note is open.
+priv fn tick(mut s: vault.app.State, path: str, line: u32, expect: str, done: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth } {
+    if s.tab_of(path) is .Some(i) {
+        if s.tabs[i].read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+        if vault.tasks.box_at(s.tabs[i].buf.text, line, expect) is .Some(at) {
+            if (s.tabs[i].buf.text.byte(at + 1) != ' ') == done { return }
+            s.tabs[i].flip(at)
+            let _ = save(mut s, path, false, true)
+        } else { s.say("That task has changed. Open the note to see it", true) }
+        return
+    }
+    let d = vault.disk.open(s.root, path) catch {
+        std.sys.IoError { kind, path: _ } => { s.say("${vault.path.stem(path)} could not be read: $kind", true); return }
+    }
+    if vault.tasks.box_at(d.text, line, expect) is .Some(at) {
+        if d.read_only { s.say("This file is not UTF-8 text, so it opens read-only", true); return }
+        if (d.text.byte(at + 1) != ' ') == done { learn(mut s, path, d.text); return }
+        let mark: str = if done { "x" } else { " " }
+        let text = "${d.text[0..at + 1]}$mark${d.text[at + 2..d.text.len()]}"
+        let next = vault.disk.Doc { text: text.clone(), crlf: d.crlf, bom: d.bom, read_only: false, stamp: d.stamp }
+        match vault.disk.save(s.root, path, next) {
+            .Done(_) => learn(mut s, path, text)
+            .Conflict => s.say("${vault.path.stem(path)} changed on disk. Try again", true)
+            .Failed(why) => s.say("Not saved: $why", true)
+        }
+    } else {
+        // The list is older than the file: show what is there now.
+        learn(mut s, path, d.text)
+        s.say("That task has changed. The list is up to date now", true)
+    }
+}
+
+/// Collect original stamps before moving anything. A concurrent edit must
+/// never supply the stamp for text computed from a different version.
+priv struct Pending { path: str, doc: vault.disk.Doc, count: u64 }
+
+priv fn prepare(s: vault.app.State, from: str, to: str) -> std.Result<Vec<Pending>, str> needs { std.sys.Fs, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    // A tab can outlive a file deleted by another program. Save identifies tabs by path.
+    for tab in s.tabs {
+        let dest = vault.path.moved(tab.path, from, to)
+        if dest == tab.path { continue }
+        for other in s.tabs {
+            if other.path != tab.path && vault.scan.name_key(other.path) == vault.scan.name_key(dest) {
+                return .Err("Close the tab for $dest before moving")
+            }
+        }
+    }
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => return .Err("Cannot read the vault") }
+    for skipped in got.skipped {
+        if skipped == from || skipped.starts_with("$from/") { return .Err("Cannot safely move unreadable notes") }
+    }
+    let pending: Vec<Pending> = []
+    match vault.folders.plan(got.index, got.pictures, from, to) {
+        .Err(why) => return .Err(why.clone())
+        .Ok(edits) => for e in edits {
+            if s.tab_of(e.source) is .Some(i) && s.tabs[i].dirty { return .Err("Save ${e.source} first") }
+            let d = vault.disk.open(s.root, e.source) catch { std.sys.IoError { .. } => return .Err("Cannot read ${e.source}") }
+            if d.read_only || d.text != plain(e.original) { return .Err("Check changes to ${e.source} before moving") }
+            d.text = plain(e.text)
+            if vault.disk.too_large(d) { return .Err("Updated links would make ${e.source} exceed 8 MiB") }
+            pending.push(Pending { path: e.path.clone(), doc: move d, count: e.count })
+        }
+    }
+    .Ok(move pending)
+}
+
+priv fn finish_move(mut s: vault.app.State, edits: Vec<Pending>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    let failed: u64 = 0
+    let count: u64 = 0
+    for e in edits {
+        if vault.disk.save(s.root, e.path, e.doc, false, true) is .Done(_) { count += e.count } else { failed += 1 }
+    }
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.say("Moved. Press F5 to reload", true); return } }
+    s.loaded(s.root.clone(), got)
+    follow_disk(mut s)
+    if s.skipped > 0 { failed += s.skipped }
+    if failed > 0 { s.say("Moved, but $failed notes could not be updated. Check their links", true) }
+    else { s.say("Moved, $count links updated") }
+}
+
+priv fn rename(mut s: vault.app.State, from: str, to: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    if s.ix.find_path(from).is_none() { s.name_error("This note is no longer in the vault"); return }
+    if s.tab_of(from) is .Some(i) && s.tabs[i].dirty { s.name_error("Save changes before moving"); return }
+    let edits: Vec<Pending> = []
+    match prepare(s, from, to) {
+        .Ok(plan) => edits = move plan
+        .Err(why) => { s.name_error(why); return }
+    }
+    if vault.disk.rename(s.root, from, to) is .Some(why) { s.name_error(why); return }
+    if s.tab_of(from) is .Some(i) { s.tabs[i].path = to.clone() }
+    for k in 0..s.past.len() { if s.past[k] == from { s.past[k] = to.clone() } }
+    s.dialog = .None
+    finish_move(mut s, edits)
+}
+
+/// Answers the palette. The time covers matching and ranking every note.
+priv fn search(mut s: vault.app.State) needs { std.sys.Clock } {
+    let raw: str = s.palette.clone() ?? ""
+    s.query_rows = .None
+    let word = std.text.ascii_lower_str(raw.trim().replace("\t", " ").replace("\n"," "))
+    if !s.inserting && (word == "list" || word == "table" || word == "task" || word.starts_with("list ") || word.starts_with("table ") || word.starts_with("task ")) {
+        let timer = std.time.Timer.start()
+        let q = vault.dql.run(s.ix, raw, s.date_key, s.skipped)
+        let hits = vault.search.Results { total: q.rows.len() }
+        for r in q.rows { hits.hits.push(vault.search.Hit { note: r.id, line: r.line, in_text: !r.task.is_empty(), score: 0 }) }
+        s.results = move hits
+        s.search_ms = .Some(timer.elapsed_ns().to_f64() / 1.0e6)
+        s.query_rows = .Some(move q)
+        if s.sel >= s.results.hits.len() { s.sel = 0 }
+        return
+    }
+    if s.inserting {
+        s.search_ms = .None
+        s.results = vault.daily.hits(s.ix, vault.daily.templates_folder(s.setup, s.ix.folders), raw)
+        return
+    }
+    if raw.trim().is_empty() {
+        // Nothing asked yet: the notes seen last, newest first.
+        let out = vault.search.Results {}
+        for back in 0..s.past.len() {
+            let path: str = s.past[s.past.len() - 1 - back].clone()
+            if out.hits.len() >= vault.app.HITS_SHOWN { break }
+            if s.ix.find_path(path) is .Some(id) {
+                let seen = false
+                for h in out.hits { if h.note == id { seen = true } }
+                if !seen { out.hits.push(vault.search.Hit { note: id, line: 0, in_text: false, score: 0 }) }
+            }
+        }
+        out.total = out.hits.len()
+        s.results = move out
+        return
+    }
+    let t = std.time.Timer.start()
+    let found = vault.search.run(s.ix, raw)
+    s.search_ms = .Some(t.elapsed_ns().to_f64() / 1.0e6)
+    s.results = move found
+}
+
+/// Never leave an open tab pointing at an old path after moving a directory.
+priv fn folder_change(mut s: vault.app.State, old: str, name: str, remove: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vault.disk.Birth, std.tasks.Tasks } {
+    let prefix = "$old/"
+    let dest = vault.disk.folder_name(name) ?? ""
+    let edits: Vec<Pending> = []
+    if !old.is_empty() && !remove && !dest.is_empty() {
+        match prepare(s, old, dest) {
+            .Ok(plan) => edits = move plan
+            .Err(why) => { s.dialog = .Folder { old: old.clone(), name: name.clone(), error: why }; return }
+        }
+    }
+    let error: Option<str> = if !old.is_empty() && !s.ix.folders.contains(old) { .Some("This folder is no longer in the vault") }
+        else if !old.is_empty() && s.dirty_tabs() > 0 { .Some("Save your changes before moving a folder") }
+        else { vault.disk.change_folder(s.root, old, dest, remove) }
+    if error is .Some(why) {
+        if remove { s.say(why, true) } else { s.dialog = .Folder { old: old.clone(), name: name.clone(), error: why } }
+        return
+    }
+    s.dialog = .None
+    if !old.is_empty() {
+        let n = s.tabs.len()
+        for j in 0..n {
+            let at = n - j - 1
+            if !s.tabs[at].path.starts_with(prefix) { continue }
+            if remove { s.close_tab(at) } else {
+                let path = s.tabs[at].path.clone()
+                s.tabs[at].path = "$dest/${path[prefix.len()..path.len()]}"
+            }
+        }
+        let past = std.mem.replace(mut s.past, [])
+        for path in move past {
+            if !path.starts_with(prefix) { s.past.push(move path) }
+            else if !remove { s.past.push("$dest/${path[prefix.len()..path.len()]}") }
+        }
+        s.past_at = if s.past.is_empty() { 0 } else { s.past.len() - 1 }
+        s.closed.clear()
+        if !remove { finish_move(mut s, edits); return }
+    }
+    let got = vault.disk.load(s.root) catch { std.sys.IoError { .. } => { s.say("Folder changed. Press F5 to reload", true); return } }
+    s.loaded(s.root.clone(), got)
+    if remove { s.say("Moved $old to .trash") } else { s.say("Saved folder $dest") }
+}
+
+/// Honor a safe Obsidian attachment directory and never replace an existing file.
+priv fn paste_picture(mut s: vault.app.State, bytes: [u8]) needs { std.sys.Fs } {
+    if s.tabs.is_empty() || s.tabs[s.active].read_only || s.tabs[s.active].mode == .Read { return }
+    if bytes.len() > vault.disk.MAX_PICTURE_BYTES { s.say("Image exceeds 32 MiB", true); return }
+    let _ = image.decode(bytes, image.Caps { max_pixels: 40_000_000 }) catch { err => { s.say("Could not read the image: $err", true); return } }
+    let folder = vault.path.folder(s.active_path())
+    let json = vault.disk.setting(s.root, ".obsidian/app.json")
+    let c = std.json.Cursor.new(json)
+    let pref = (c.opt_str("attachmentFolderPath") catch { std.json.Bad { .. } => .None }) ?? "/"
+    let dir = if pref == "/" || pref.is_empty() { "" } else if pref == "." || pref == "./" { folder.clone() }
+        else if pref.starts_with("./") { vault.path.relative(folder, pref) ?? "" }
+        else { vault.disk.folder_name(pref) ?? "" }
+    if (dir.is_empty() && pref != "/" && !pref.is_empty() && pref != "." && pref != "./") || dir.contains("]") || dir.contains("#") || dir.contains("^") {
+        s.say("Choose a valid attachment folder inside the vault", true)
+        return
+    }
+    let hash = std.hash.xxh64(bytes, 0)
+    for i in 0..100 {
+        let file = "Pasted image $hash-$i.png"
+        let rel = if dir.is_empty() { file.clone() } else { "$dir/$file" }
+        if s.files.contains(rel) { continue }
+        if vault.path.find_picture(s.files, folder, rel).is_some() { continue }
+        if !vault.disk.create_picture(s.root, rel, bytes) { s.say("Could not create $rel", true); return }
+        s.files.push(rel.clone())
+        s.paste("![[$rel]]")
+        return
+    }
+    s.say("Could not create an image attachment", true)
+}

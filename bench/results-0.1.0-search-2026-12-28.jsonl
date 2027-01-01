@@ -1,0 +1,300 @@
+{"run": 1, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.0057}
+{"run": 1, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.861}
+{"run": 1, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.5381}
+{"run": 1, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 3.1277}
+{"run": 1, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.4826}
+{"run": 1, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.9076}
+{"run": 1, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8834}
+{"run": 1, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.024}
+{"run": 1, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.851}
+{"run": 1, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.1646}
+{"run": 1, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.3065}
+{"run": 1, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.1922}
+{"run": 1, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.0832}
+{"run": 1, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.0228}
+{"run": 1, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9761}
+{"run": 1, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0872}
+{"run": 1, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.331}
+{"run": 1, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 3.5487}
+{"run": 1, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.7546}
+{"run": 1, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.3356}
+{"run": 1, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8348}
+{"run": 1, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7604}
+{"run": 1, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.3761}
+{"run": 1, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7832}
+{"run": 1, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8538}
+{"run": 2, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9187}
+{"run": 2, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.7777}
+{"run": 2, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 3.0624}
+{"run": 2, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.4063}
+{"run": 2, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9237}
+{"run": 2, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8712}
+{"run": 2, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.9274}
+{"run": 2, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7686}
+{"run": 2, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8981}
+{"run": 2, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.6815}
+{"run": 2, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.9665}
+{"run": 2, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.3281}
+{"run": 2, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.0456}
+{"run": 2, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.1168}
+{"run": 2, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9233}
+{"run": 2, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.812}
+{"run": 2, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.2126}
+{"run": 2, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.3822}
+{"run": 2, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0195}
+{"run": 2, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1432}
+{"run": 2, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7041}
+{"run": 2, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7288}
+{"run": 2, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6918}
+{"run": 2, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6375}
+{"run": 2, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5988}
+{"run": 3, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.6195}
+{"run": 3, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.9409}
+{"run": 3, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.6236}
+{"run": 3, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.9224}
+{"run": 3, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.5041}
+{"run": 3, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.106}
+{"run": 3, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.9984}
+{"run": 3, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.349}
+{"run": 3, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.4447}
+{"run": 3, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.6942}
+{"run": 3, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.1129}
+{"run": 3, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.5134}
+{"run": 3, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.2797}
+{"run": 3, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.2762}
+{"run": 3, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.6312}
+{"run": 3, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1206}
+{"run": 3, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.3275}
+{"run": 3, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9351}
+{"run": 3, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1152}
+{"run": 3, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9955}
+{"run": 3, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7445}
+{"run": 3, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7841}
+{"run": 3, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.476}
+{"run": 3, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.4972}
+{"run": 3, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.1446}
+{"run": 4, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.0475}
+{"run": 4, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9095}
+{"run": 4, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7731}
+{"run": 4, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7085}
+{"run": 4, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.941}
+{"run": 4, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.3628}
+{"run": 4, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8079}
+{"run": 4, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.166}
+{"run": 4, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8243}
+{"run": 4, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7981}
+{"run": 4, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9646}
+{"run": 4, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.1533}
+{"run": 4, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.6629}
+{"run": 4, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 3.2456}
+{"run": 4, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.2151}
+{"run": 4, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1282}
+{"run": 4, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.993}
+{"run": 4, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1628}
+{"run": 4, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.8635}
+{"run": 4, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9347}
+{"run": 4, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8597}
+{"run": 4, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6321}
+{"run": 4, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5856}
+{"run": 4, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8143}
+{"run": 4, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.588}
+{"run": 5, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.4674}
+{"run": 5, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9923}
+{"run": 5, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9699}
+{"run": 5, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9585}
+{"run": 5, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9245}
+{"run": 5, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.9976}
+{"run": 5, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8812}
+{"run": 5, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7872}
+{"run": 5, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8549}
+{"run": 5, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8261}
+{"run": 5, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9273}
+{"run": 5, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9927}
+{"run": 5, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8407}
+{"run": 5, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.7898}
+{"run": 5, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.8122}
+{"run": 5, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.4246}
+{"run": 5, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.558}
+{"run": 5, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9997}
+{"run": 5, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0123}
+{"run": 5, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0282}
+{"run": 5, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7609}
+{"run": 5, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7628}
+{"run": 5, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8147}
+{"run": 5, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.1407}
+{"run": 5, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8563}
+{"run": 6, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.2283}
+{"run": 6, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.8598}
+{"run": 6, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9438}
+{"run": 6, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9597}
+{"run": 6, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.3286}
+{"run": 6, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.4085}
+{"run": 6, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.0089}
+{"run": 6, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.0759}
+{"run": 6, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.0439}
+{"run": 6, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8757}
+{"run": 6, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.4492}
+{"run": 6, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 3.0484}
+{"run": 6, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.4815}
+{"run": 6, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.948}
+{"run": 6, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.6321}
+{"run": 6, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.6758}
+{"run": 6, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.7363}
+{"run": 6, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9626}
+{"run": 6, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9625}
+{"run": 6, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.2325}
+{"run": 6, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8531}
+{"run": 6, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6986}
+{"run": 6, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.976}
+{"run": 6, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6974}
+{"run": 6, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.9028}
+{"run": 7, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.6485}
+{"run": 7, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.0275}
+{"run": 7, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.239}
+{"run": 7, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9791}
+{"run": 7, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.2641}
+{"run": 7, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 3.5399}
+{"run": 7, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.6064}
+{"run": 7, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.7616}
+{"run": 7, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.6498}
+{"run": 7, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.6039}
+{"run": 7, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 3.0827}
+{"run": 7, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.3656}
+{"run": 7, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.0948}
+{"run": 7, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.1886}
+{"run": 7, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9165}
+{"run": 7, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9726}
+{"run": 7, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0838}
+{"run": 7, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.997}
+{"run": 7, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.875}
+{"run": 7, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.7042}
+{"run": 7, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.2229}
+{"run": 7, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.2561}
+{"run": 7, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.9184}
+{"run": 7, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8659}
+{"run": 7, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7733}
+{"run": 8, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9159}
+{"run": 8, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.6523}
+{"run": 8, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7948}
+{"run": 8, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9282}
+{"run": 8, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.8883}
+{"run": 8, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.868}
+{"run": 8, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.6818}
+{"run": 8, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.6784}
+{"run": 8, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.7953}
+{"run": 8, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.1599}
+{"run": 8, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.091}
+{"run": 8, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.946}
+{"run": 8, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9878}
+{"run": 8, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.0041}
+{"run": 8, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9108}
+{"run": 8, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.8887}
+{"run": 8, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.7441}
+{"run": 8, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.6953}
+{"run": 8, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.8642}
+{"run": 8, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.7886}
+{"run": 8, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6803}
+{"run": 8, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6532}
+{"run": 8, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5847}
+{"run": 8, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5945}
+{"run": 8, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.2965}
+{"run": 9, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.343}
+{"run": 9, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9356}
+{"run": 9, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.2758}
+{"run": 9, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9666}
+{"run": 9, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7248}
+{"run": 9, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8531}
+{"run": 9, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.75}
+{"run": 9, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.874}
+{"run": 9, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.9535}
+{"run": 9, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8603}
+{"run": 9, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8993}
+{"run": 9, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9566}
+{"run": 9, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8565}
+{"run": 9, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9866}
+{"run": 9, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 3.8294}
+{"run": 9, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.5231}
+{"run": 9, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 3.0196}
+{"run": 9, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1115}
+{"run": 9, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9396}
+{"run": 9, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.8677}
+{"run": 9, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.8618}
+{"run": 9, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7029}
+{"run": 9, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6271}
+{"run": 9, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5903}
+{"run": 9, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5684}
+{"run": 10, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.8326}
+{"run": 10, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.4455}
+{"run": 10, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9694}
+{"run": 10, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9833}
+{"run": 10, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7923}
+{"run": 10, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.9538}
+{"run": 10, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8932}
+{"run": 10, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7945}
+{"run": 10, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8178}
+{"run": 10, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7643}
+{"run": 10, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8428}
+{"run": 10, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8536}
+{"run": 10, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8237}
+{"run": 10, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.7809}
+{"run": 10, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8534}
+{"run": 10, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.8173}
+{"run": 10, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.8226}
+{"run": 10, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.5874}
+{"run": 10, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.6694}
+{"run": 10, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.041}
+{"run": 10, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.0062}
+{"run": 10, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6879}
+{"run": 10, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7383}
+{"run": 10, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6923}
+{"run": 10, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.6145}
+{"run": 11, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.1386}
+{"run": 11, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.0776}
+{"run": 11, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.1096}
+{"run": 11, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.1055}
+{"run": 11, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.4322}
+{"run": 11, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.2695}
+{"run": 11, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.1426}
+{"run": 11, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.0215}
+{"run": 11, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8946}
+{"run": 11, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.2566}
+{"run": 11, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.2645}
+{"run": 11, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.4885}
+{"run": 11, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.048}
+{"run": 11, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.069}
+{"run": 11, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 2.1846}
+{"run": 11, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0618}
+{"run": 11, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.1847}
+{"run": 11, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0855}
+{"run": 11, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.2186}
+{"run": 11, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 3.7961}
+{"run": 11, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 4.7462}
+{"run": 11, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 4.1934}
+{"run": 11, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.9561}
+{"run": 11, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.8859}
+{"run": 11, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 2.6101}
+{"run": 12, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.2957}
+{"run": 12, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 2.1136}
+{"run": 12, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9681}
+{"run": 12, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.8068}
+{"run": 12, "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.957}
+{"run": 12, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7916}
+{"run": 12, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.8132}
+{"run": 12, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.2273}
+{"run": 12, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.0414}
+{"run": 12, "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 2.0014}
+{"run": 12, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9941}
+{"run": 12, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8361}
+{"run": 12, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.9327}
+{"run": 12, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.8183}
+{"run": 12, "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.7823}
+{"run": 12, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.9543}
+{"run": 12, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.9359}
+{"run": 12, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.3669}
+{"run": 12, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.9042}
+{"run": 12, "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 2.0009}
+{"run": 12, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.871}
+{"run": 12, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7097}
+{"run": 12, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7107}
+{"run": 12, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.7288}
+{"run": 12, "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5909}

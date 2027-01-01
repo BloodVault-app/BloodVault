@@ -1,0 +1,471 @@
+/// The everyday part of TeX. In a line of text a formula becomes Unicode. On its own, between
+/// `$$`, it is laid out with its fractions, roots and scripts. Matrices stay as code.
+namespace vault.math
+
+priv const PT: f32 = 18.0
+priv const DEPTH: u64 = 12
+priv const ATOMS: u64 = 400
+
+priv enum Atom {
+    Sym { text: str, italic: bool, space: bool }
+    Group { items: Vec<Atom> }
+    Frac { over: Vec<Atom>, under: Vec<Atom> }
+    Root { degree: str, body: Vec<Atom> }
+    Script { base: Vec<Atom>, up: Vec<Atom>, down: Vec<Atom> }
+}
+
+priv fn symbol(name: str) -> str {
+    match name {
+        "alpha" => "α", "beta" => "β", "gamma" => "γ", "delta" => "δ", "epsilon" => "ε", "varepsilon" => "ε"
+        "zeta" => "ζ", "eta" => "η", "theta" => "θ", "iota" => "ι", "kappa" => "κ", "lambda" => "λ"
+        "mu" => "μ", "nu" => "ν", "xi" => "ξ", "pi" => "π", "rho" => "ρ", "sigma" => "σ", "tau" => "τ"
+        "upsilon" => "υ", "phi" => "φ", "varphi" => "φ", "chi" => "χ", "psi" => "ψ", "omega" => "ω"
+        "Gamma" => "Γ", "Delta" => "Δ", "Theta" => "Θ", "Lambda" => "Λ", "Xi" => "Ξ", "Pi" => "Π"
+        "Sigma" => "Σ", "Phi" => "Φ", "Psi" => "Ψ", "Omega" => "Ω"
+        "times" => "×", "div" => "÷", "cdot" => "·", "pm" => "±", "mp" => "∓", "ast" => "∗", "circ" => "∘"
+        "le" => "≤", "leq" => "≤", "ge" => "≥", "geq" => "≥", "ne" => "≠", "neq" => "≠", "approx" => "≈"
+        "equiv" => "≡", "sim" => "∼", "propto" => "∝", "ll" => "≪", "gg" => "≫"
+        "to" => "→", "rightarrow" => "→", "leftarrow" => "←", "Rightarrow" => "⇒", "Leftarrow" => "⇐"
+        "iff" => "⇔", "Leftrightarrow" => "⇔", "leftrightarrow" => "↔", "mapsto" => "↦"
+        "in" => "∈", "notin" => "∉", "subset" => "⊂", "subseteq" => "⊆", "supset" => "⊃", "cup" => "∪"
+        "cap" => "∩", "emptyset" => "∅", "forall" => "∀", "exists" => "∃", "neg" => "¬", "land" => "∧", "lor" => "∨"
+        "infty" => "∞", "partial" => "∂", "nabla" => "∇", "sum" => "∑", "prod" => "∏", "int" => "∫", "oint" => "∮"
+        "ldots" => "…", "dots" => "…", "cdots" => "⋯", "prime" => "′", "degree" => "°", "angle" => "∠"
+        "perp" => "⊥", "parallel" => "∥", "mid" => "|", "lfloor" => "⌊", "rfloor" => "⌋", "lceil" => "⌈"
+        "rceil" => "⌉", "langle" => "⟨", "rangle" => "⟩", "hbar" => "ℏ", "ell" => "ℓ", "Re" => "ℜ", "Im" => "ℑ"
+        _ => ""
+    }
+}
+
+/// Signs that get room on both sides.
+priv fn spaced(s: str) -> bool {
+    match s {
+        "=" | "+" | "−" | "<" | ">" | "×" | "÷" | "±" | "∓" | "≤" | "≥" | "≠" | "≈" | "≡" | "∼" | "∝" | "≪" | "≫" => true
+        "→" | "←" | "⇒" | "⇐" | "⇔" | "↔" | "↦" | "∈" | "∉" | "⊂" | "⊆" | "⊃" | "∪" | "∩" | "∧" | "∨" => true
+        _ => false
+    }
+}
+
+priv fn function(name: str) -> bool {
+    match name {
+        "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh" | "cosh" | "tanh" => true
+        "log" | "ln" | "exp" | "lim" | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "mod" | "deg" | "dim" | "ker" => true
+        _ => false
+    }
+}
+
+/// The offset after the character that starts at `at`.
+priv fn past(text: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < text.len() && text.byte(i) >= 0x80 && text.byte(i) < 0xC0 { i += 1 }
+    i
+}
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv struct Reader {
+    text: str
+    at: u64 = 0
+    count: u64 = 0
+    /// Set by anything that cannot be drawn.
+    bad: bool = false
+}
+
+priv fn sym(text: str, italic: bool = false) -> Atom { .Sym { text: text.clone(), italic, space: spaced(text) } }
+
+/// The text of the braces that follow, taken as it is written.
+priv fn Reader.raw(mut r: Reader) -> str {
+    while r.at < r.text.len() && r.text.byte(r.at) == ' ' { r.at += 1 }
+    if r.at >= r.text.len() || r.text.byte(r.at) != '{' { return "" }
+    let from = r.at + 1
+    let depth: u64 = 0
+    while r.at < r.text.len() {
+        let c = r.text.byte(r.at)
+        r.at += 1
+        if c == '{' { depth += 1 }
+        if c == '}' {
+            depth -= 1
+            if depth == 0 { return r.text[from..r.at - 1].clone() }
+        }
+    }
+    r.bad = true
+    ""
+}
+
+/// One argument: what braces hold, or the next single thing.
+priv fn Reader.arg(mut r: Reader, deep: u64) -> Vec<Atom> {
+    while r.at < r.text.len() && r.text.byte(r.at) == ' ' { r.at += 1 }
+    if r.at >= r.text.len() { return [] }
+    if r.text.byte(r.at) == '{' {
+        r.at += 1
+        return r.row(deep + 1, true)
+    }
+    let out: Vec<Atom> = []
+    r.one(deep + 1, mut out, true)
+    move out
+}
+
+priv fn Reader.one(mut r: Reader, deep: u64, mut out: Vec<Atom>, single: bool) {
+    r.count += 1
+    if deep > DEPTH || r.count > ATOMS { r.bad = true; r.at = r.text.len(); return }
+    let c = r.text.byte(r.at)
+    if c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '&' { r.at += 1; return }
+    if c == '{' {
+        r.at += 1
+        let items = r.row(deep + 1, true)
+        out.push(.Group { items: move items })
+        return
+    }
+    if c == '^' || c == '_' {
+        r.at += 1
+        let arg = r.arg(deep)
+        let base: Vec<Atom> = []
+        let up: Vec<Atom> = []
+        let down: Vec<Atom> = []
+        if !out.is_empty() {
+            let last = out.pop() catch { NotFound {} => return }
+            match move last {
+                // The second script of one base joins the first.
+                .Script { base: b, up: u, down: d } => { base = move b; up = move u; down = move d }
+                other => base.push(move other)
+            }
+        }
+        if c == '^' { up = move arg } else { down = move arg }
+        out.push(.Script { base: move base, up: move up, down: move down })
+        return
+    }
+    if c == '\\' {
+        r.at += 1
+        if r.at >= r.text.len() { return }
+        let from = r.at
+        while r.at < r.text.len() && letter(r.text.byte(r.at)) { r.at += 1 }
+        if r.at == from {
+            // `\{`, `\%` or a space of some width.
+            let d = r.text.byte(r.at)
+            r.at += 1
+            if d == ',' || d == ';' || d == ':' || d == ' ' { out.push(sym(" ")) }
+            else if d == '{' { out.push(sym("{")) }
+            else if d == '}' { out.push(sym("}")) }
+            else if d == '%' { out.push(sym("%")) }
+            else if d == '$' { out.push(sym("$$")) }
+            else if d == '|' { out.push(sym("‖")) }
+            return
+        }
+        let name: str = r.text[from..r.at].clone()
+        if name == "frac" || name == "dfrac" || name == "tfrac" {
+            let over = r.arg(deep)
+            let under = r.arg(deep)
+            out.push(.Frac { over: move over, under: move under })
+        } else if name == "sqrt" {
+            let degree = ""
+            while r.at < r.text.len() && r.text.byte(r.at) <= 32 { r.at += 1 }
+            if r.at < r.text.len() && r.text.byte(r.at) == '[' {
+                let end = std.bytes.find_byte(r.text, r.at + 1, r.text.len(), ']')
+                if end == r.text.len() { r.bad = true; return }
+                degree = r.text[r.at + 1..end].trim()
+                if degree != "2" && degree != "3" && degree != "4" { r.bad = true; return }
+                if degree == "2" { degree = "" }
+                r.at = end + 1
+            }
+            let body = r.arg(deep)
+            out.push(.Root { degree, body: move body })
+        } else if name == "text" || name == "mathrm" || name == "mathbf" || name == "operatorname" || name == "textbf" {
+            out.push(sym(r.raw()))
+        } else if name == "left" || name == "right" || name == "displaystyle" || name == "limits" || name == "big" || name == "Big" {
+            return
+        } else if name == "quad" || name == "qquad" {
+            out.push(sym("  "))
+        } else if name == "begin" || name == "end" {
+            let what = r.raw()
+            if !(what == "aligned" || what == "align" || what == "equation" || what == "gathered" || what == "align*") { r.bad = true }
+        } else if function(name) {
+            out.push(sym(name))
+            // Keep the gap after the function, including any scripts, outside the base.
+            while r.at < r.text.len() {
+                let next = r.text.byte(r.at)
+                if next <= 32 { r.at += 1; continue }
+                if std.text.matches_at(r.text, r.at, "\\limits") { r.at += 7; continue }
+                if next != '^' && next != '_' { break }
+                r.one(deep + 1, mut out, false)
+            }
+            out.push(sym(" "))
+        } else {
+            let s = symbol(name)
+            if s.is_empty() { r.bad = true } else { out.push(sym(s)) }
+        }
+        return
+    }
+    if letter(c) {
+        let from = r.at
+        r.at += 1
+        while !single && r.at < r.text.len() && letter(r.text.byte(r.at)) { r.at += 1 }
+        out.push(sym(r.text[from..r.at].clone(), true))
+        return
+    }
+    if digit(c) {
+        let from = r.at
+        r.at += 1
+        while !single && r.at < r.text.len() && (digit(r.text.byte(r.at)) || r.text.byte(r.at) == '.') { r.at += 1 }
+        out.push(sym(r.text[from..r.at].clone()))
+        return
+    }
+    if c == '-' { r.at += 1; out.push(sym("−")); return }
+    if c == '\'' { r.at += 1; out.push(sym("′")); return }
+    let next = past(r.text, r.at)
+    out.push(sym(r.text[r.at..next].clone()))
+    r.at = next
+}
+
+priv fn Reader.row(mut r: Reader, deep: u64, braced: bool) -> Vec<Atom> {
+    let out: Vec<Atom> = []
+    while r.at < r.text.len() {
+        if r.text.byte(r.at) == '}' {
+            r.at += 1
+            if braced { return move out }
+            r.bad = true
+            continue
+        }
+        r.one(deep, mut out, false)
+    }
+    if braced { r.bad = true }
+    move out
+}
+
+priv fn parse(tex: str) -> Option<Vec<Atom>> {
+    let r = Reader { text: tex.clone() }
+    let out = r.row(0, false)
+    if r.bad || out.is_empty() { return .None }
+    .Some(move out)
+}
+
+// In a line of text.
+
+priv fn raised(c: str) -> str {
+    match c {
+        "0" => "⁰", "1" => "¹", "2" => "²", "3" => "³", "4" => "⁴", "5" => "⁵", "6" => "⁶", "7" => "⁷", "8" => "⁸", "9" => "⁹"
+        "+" => "⁺", "−" => "⁻", "=" => "⁼", "(" => "⁽", ")" => "⁾", "n" => "ⁿ", "i" => "ⁱ", "T" => "ᵀ"
+        _ => ""
+    }
+}
+
+priv fn lowered(c: str) -> str {
+    match c {
+        "0" => "₀", "1" => "₁", "2" => "₂", "3" => "₃", "4" => "₄", "5" => "₅", "6" => "₆", "7" => "₇", "8" => "₈", "9" => "₉"
+        "+" => "₊", "−" => "₋", "=" => "₌", "(" => "₍", ")" => "₎", "a" => "ₐ", "e" => "ₑ", "i" => "ᵢ", "j" => "ⱼ"
+        "n" => "ₙ", "x" => "ₓ", "k" => "ₖ", "m" => "ₘ", "t" => "ₜ"
+        _ => ""
+    }
+}
+
+/// `text` as small raised or lowered characters, when each of them has one.
+priv fn shifted(text: str, up: bool) -> Option<str> {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let next = past(text, at)
+        let c: str = text[at..next].clone()
+        let small: str = if up { raised(c) } else { lowered(c) }
+        if small.is_empty() { return .None }
+        out.push(small)
+        at = next
+    }
+    .Some(move out)
+}
+
+priv fn wrapped(text: str) -> str {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(letter(c) || digit(c) || c >= 0x80) { return "($text)" }
+    }
+    text.clone()
+}
+
+priv fn packed(s: str) -> str {
+    let out = ""
+    for part in s.split(" ") { out.push(part) }
+    out
+}
+
+priv fn flat(atoms: Vec<Atom>) -> str {
+    let out = ""
+    for a in atoms {
+        match a {
+            .Sym { text, italic: _, space } => if space && !out.is_empty() && !out.ends_with(" ") {
+                out.push(" ")
+                out.push(text)
+                out.push(" ")
+            } else { out.push(text) }
+            .Group { items } => out.push(flat(items))
+            .Frac { over, under } => out.push("${wrapped(flat(over))}/${wrapped(flat(under))}")
+            .Root { degree, body } => {
+                out.push(if degree == "3" { "∛" } else if degree == "4" { "∜" } else { "√" })
+                out.push(wrapped(flat(body)))
+            }
+            .Script { base, up, down } => {
+                out.push(flat(base))
+                if !down.is_empty() {
+                    let t = packed(flat(down))
+                    if shifted(t, false) is .Some(s) { out.push(s) } else { out.push("_${wrapped(t)}") }
+                }
+                if !up.is_empty() {
+                    let t = packed(flat(up))
+                    if shifted(t, true) is .Some(s) { out.push(s) } else { out.push("^${wrapped(t)}") }
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// The formula between single dollars as a line of text, or nothing if it cannot be read.
+pub fn inline(tex: str) -> Option<str> {
+    let atoms = parse(tex)?
+    let text = flat(atoms)
+    .Some(text.trim().clone())
+}
+
+// On its own lines.
+
+priv struct Laid {
+    w: f32 = 0.0
+    up: f32 = 0.0
+    down: f32 = 0.0
+    words: Vec<vault.flow.Word> = []
+    strokes: Vec<vault.flow.Stroke> = []
+}
+
+/// Adds the words and lines of `b`, moved by `x` and `dy`.
+priv fn move_into(mut words: Vec<vault.flow.Word>, mut strokes: Vec<vault.flow.Stroke>, b: Laid, x: f32, dy: f32) {
+    for w in b.words {
+        words.push(vault.flow.Word { x: w.x + x, y: w.y + dy, w: w.w, text: w.text.clone(), ink: w.ink, size: w.size, face: w.face })
+    }
+    for s in b.strokes {
+        strokes.push(vault.flow.Stroke { x0: s.x0 + x, y0: s.y0 + dy, x1: s.x1 + x, y1: s.y1 + dy, width: s.width, ink: s.ink })
+    }
+}
+
+/// Puts `b` into `a` with its baseline `dy` below that of `a` and its left edge at `x`.
+priv fn Laid.take(mut a: Laid, b: Laid, x: f32, dy: f32) {
+    move_into(mut a.words, mut a.strokes, b, x, dy)
+    a.up = std.num.max(a.up, b.up - dy)
+    a.down = std.num.max(a.down, b.down + dy)
+}
+
+priv fn Laid.line(mut l: Laid, x0: f32, y0: f32, x1: f32, y1: f32) {
+    l.strokes.push(vault.flow.Stroke { x0, y0, x1, y1, width: 1.2, ink: .Text })
+}
+
+priv fn big(atoms: Vec<Atom>) -> bool {
+    if atoms.len() != 1 { return false }
+    match atoms[0] { .Sym { text, italic: _, space: _ } => text == "∑" || text == "∏" || text == "lim", _ => false }
+}
+
+priv fn row(atoms: Vec<Atom>, size: f32) -> Laid needs { vault.page.Metrics } {
+    let out = Laid {}
+    let first = true
+    for a in atoms {
+        match a {
+            .Sym { text, italic, space } => {
+                let large = text == "∑" || text == "∏" || text == "∫" || text == "∮"
+                let pt = if large { size * 1.5 } else { size }
+                let face: u8 = if italic { vault.page.ITALIC } else { vault.page.BODY }
+                let w = vault.page.Metrics.width(text, face, pt)
+                // A sign at the start of a row is not between two things.
+                let pad = if space && !first { size * 0.28 } else { 0.0 }
+                let drop = if large { size * 0.18 } else { 0.0 }
+                out.words.push(vault.flow.Word { x: out.w + pad, y: drop - pt * 1.079, w, text: text.clone(), ink: .Text, size: pt, face })
+                out.w += w + pad * 2.0
+                out.up = std.num.max(out.up, pt * 0.8 - drop)
+                out.down = std.num.max(out.down, pt * 0.28 + drop)
+            }
+            .Group { items } => {
+                let b = row(items, size)
+                out.take(b, out.w, 0.0)
+                out.w += b.w
+            }
+            .Frac { over, under } => {
+                let inner = std.num.max(size * 0.9, 10.0)
+                let n = row(over, inner)
+                let d = row(under, inner)
+                let w = std.num.max(n.w, d.w) + 8.0
+                let axis = -size * 0.3
+                let left = out.w
+                out.take(n, left + (w - n.w) / 2.0, axis - 3.0 - n.down)
+                out.take(d, left + (w - d.w) / 2.0, axis + 3.0 + d.up)
+                out.line(left + 1.0, axis, left + w - 1.0, axis)
+                out.w += w + 3.0
+            }
+            .Root { degree, body } => {
+                let b = row(body, size)
+                if !degree.is_empty() {
+                    let index = row([sym(degree)], std.num.max(8.0, size * 0.55))
+                    out.take(index, out.w, -size * 0.55)
+                    out.w += index.w * 0.55
+                }
+                let top = -(std.num.max(b.up, size * 0.8) + 3.0)
+                let low = std.num.max(b.down, size * 0.2)
+                let x = out.w
+                out.line(x + 1.0, -size * 0.28, x + size * 0.2, -size * 0.36)
+                out.line(x + size * 0.2, -size * 0.36, x + size * 0.38, low)
+                out.line(x + size * 0.38, low, x + size * 0.62, top)
+                out.line(x + size * 0.62, top, x + size * 0.66 + b.w + 2.0, top)
+                out.take(b, x + size * 0.66, 0.0)
+                out.up = std.num.max(out.up, -top + 2.0)
+                out.down = std.num.max(out.down, low)
+                out.w += size * 0.66 + b.w + 5.0
+            }
+            .Script { base, up, down } => {
+                let b = row(base, size)
+                let small = std.num.max(size * 0.7, 9.0)
+                let u = row(up, small)
+                let d = row(down, small)
+                let left = out.w
+                if big(base) {
+                    // The limits of a sum go over and under it.
+                    let w = std.num.max(std.num.max(b.w, u.w), d.w)
+                    out.take(b, left + (w - b.w) / 2.0, 0.0)
+                    if !up.is_empty() { out.take(u, left + (w - u.w) / 2.0, -(b.up + u.down + 1.0)) }
+                    if !down.is_empty() { out.take(d, left + (w - d.w) / 2.0, b.down + d.up + 1.0) }
+                    out.w += w + size * 0.2
+                } else {
+                    out.take(b, left, 0.0)
+                    let after = left + b.w + 1.0
+                    if !up.is_empty() { out.take(u, after, -std.num.max(b.up - small * 0.45, size * 0.42)) }
+                    if !down.is_empty() { out.take(d, after, std.num.max(b.down, size * 0.2)) }
+                    out.w += b.w + std.num.max(u.w, d.w) + 2.0
+                }
+            }
+        }
+        first = false
+    }
+    move out
+}
+
+/// The formula between double dollars, centred in `width`. `\\` starts another line.
+pub fn draw(tex: str, width: f32) -> Option<vault.flow.Drawing> needs { vault.page.Metrics } {
+    let parts: Vec<Vec<Atom>> = []
+    for part in tex.split("\\\\") {
+        let t = part.trim()
+        if t.is_empty() { continue }
+        let atoms = parse(t)?
+        parts.push(move atoms)
+        if parts.len() > 24 { return .None }
+    }
+    if parts.is_empty() { return .None }
+    // A formula too wide for the column is set smaller.
+    let size: f32 = PT
+    let widest: f32 = 0.0
+    for p in parts { widest = std.num.max(widest, row(p, size).w) }
+    if widest + 8.0 > width && widest > 0.0 { size = std.num.max(size * (width - 8.0) / widest, 9.0) }
+    let d = vault.flow.Drawing { size, w: width }
+    let y: f32 = 4.0
+    for p in parts {
+        let l = row(p, size)
+        let base = y + l.up
+        move_into(mut d.words, mut d.strokes, l, std.num.max((width - l.w) / 2.0, 0.0), base)
+        y = base + l.down + 8.0
+    }
+    d.h = y
+    .Some(move d)
+}

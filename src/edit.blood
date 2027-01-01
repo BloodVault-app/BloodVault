@@ -1,0 +1,480 @@
+/// The text buffer behind the editor: caret, selection, undo and soft wrapping. No UI types.
+namespace vault.edit
+
+priv const UNDO_LIMIT: u64 = 500
+
+priv struct Change {
+    at: u64
+    removed: str
+    added: str
+    anchor: u64
+    caret: u64
+    /// Typing that may still merge into this step.
+    open: bool
+}
+
+pub struct Buffer {
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// Grows with every text change.
+    pub rev: u64 = 0
+    /// Column that Up and Down aim for.
+    priv goal: Option<u64> = .None
+    priv undo: Vec<Change> = []
+    priv redo: Vec<Change> = []
+}
+
+/// One visual row: bytes `start..end` of source line `line`.
+@derive(Copy, Eq, Show)
+pub struct Row {
+    pub start: u64
+    pub end: u64
+    pub line: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Motion {
+    Left
+    Right
+    WordLeft
+    WordRight
+    Up
+    Down
+    Page { rows: i64 }
+    RowStart
+    RowEnd
+    Start
+    End
+}
+
+pub fn Buffer.new(move text: str) -> Buffer { Buffer { text: move text } }
+
+pub fn Buffer.selection(b: Buffer) -> (u64, u64) {
+    if b.anchor < b.caret { (b.anchor, b.caret) } else { (b.caret, b.anchor) }
+}
+
+pub fn Buffer.has_selection(b: Buffer) -> bool { b.anchor != b.caret }
+
+pub fn Buffer.selected(b: Buffer) -> str {
+    let (a, z) = b.selection()
+    b.text[a..z].clone()
+}
+
+/// Columns `c` takes in the editor's fixed-width grid.
+pub fn char_cols(c: u32) -> u64 {
+    if c < 0x300 { return 1 }
+    if c <= 0x36F || c == 0x200D || (c >= 0xFE00 && c <= 0xFE0F) { return 0 }
+    if (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3)
+        || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE6F) || (c >= 0xFF00 && c <= 0xFF60)
+        || (c >= 0x1F300 && c <= 0x1FAFF) || (c >= 0x20000 && c <= 0x3FFFD) { return 2 }
+    1
+}
+
+pub fn cols_between(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let i = from
+    while i < to {
+        let b = text.byte(i)
+        if b < 128 { n += if b == '\t' { 4 } else { 1 }; i += 1; continue }
+        let d = std.text.decode_char(text, i)
+        n += char_cols(d.c)
+        i += d.len
+    }
+    n
+}
+
+/// The offset in `from..to` closest to column `col`.
+pub fn at_col(text: str, from: u64, to: u64, col: u64) -> u64 {
+    let n: u64 = 0
+    let i = from
+    while i < to {
+        let len: u64 = 1
+        let w: u64 = 1
+        let b = text.byte(i)
+        if b >= 128 {
+            let d = std.text.decode_char(text, i)
+            len = d.len
+            w = char_cols(d.c)
+        } else if b == '\t' { w = 4 }
+        if n + w > col { return if col - n > w / 2 { i + len } else { i } }
+        n += w
+        i += len
+    }
+    to
+}
+
+/// Splits `text` into rows no wider than `cols`, breaking after spaces when a line has any.
+pub fn wrap(text: str, cols: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let n = text.len()
+    let limit = std.num.max(cols, 8)
+    let at: u64 = 0
+    let line: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(text, at, n, '\n')
+        let start = at
+        if end - at > limit {
+            let width: u64 = 0
+            let space: u64 = at
+            let i = at
+            while i < end {
+                let b = text.byte(i)
+                let len: u64 = 1
+                let w: u64 = if b == '\t' { 4 } else { 1 }
+                if b >= 128 {
+                    let d = std.text.decode_char(text, i)
+                    len = d.len
+                    w = char_cols(d.c)
+                }
+                if width + w > limit && i > start && b != ' ' {
+                    let cut = if space > start { space } else { i }
+                    out.push(Row { start, end: cut, line })
+                    width = cols_between(text, cut, i)
+                    start = cut
+                }
+                width += w
+                i += len
+                if b == ' ' { space = i }
+            }
+        }
+        out.push(Row { start, end, line })
+        if end >= n { break }
+        at = end + 1
+        line += 1
+    }
+    out
+}
+
+/// The row holding offset `at`. A wrap point belongs to the row it starts.
+pub fn row_of(rows: Vec<Row>, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if rows[mid].start <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn prev_char(text: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.floor_char_boundary(text, at - 1) }
+}
+
+priv fn next_char(text: str, at: u64) -> u64 {
+    if at >= text.len() { text.len() } else { at + std.text.decode_char(text, at).len }
+}
+
+priv fn is_word(b: u8) -> bool { b >= 128 || b == '_' || std.text.is_ascii_alnum(b) }
+
+priv fn word_left(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !is_word(text.byte(i - 1)) && text.byte(i - 1) != '\n' { i -= 1 }
+    if i == at && i > 0 && text.byte(i - 1) == '\n' { return i - 1 }
+    while i > 0 && is_word(text.byte(i - 1)) { i -= 1 }
+    i
+}
+
+priv fn word_right(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let i = at
+    if i < n && text.byte(i) == '\n' { return i + 1 }
+    while i < n && is_word(text.byte(i)) { i += 1 }
+    while i < n && !is_word(text.byte(i)) && text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// Replaces `from..to` with `added` as one undo step and puts the caret after it.
+pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, added: str) {
+    if from == to && added.is_empty() { return }
+    let removed: str = b.text[from..to].clone()
+    let typing = removed.is_empty() && added.len() <= 4 && added != "\n"
+    let merged = false
+    let last = b.undo.len()
+    if typing && last > 0 && b.undo[last - 1].open && b.redo.is_empty() {
+        let prev_end = b.undo[last - 1].at + b.undo[last - 1].added.len()
+        // A new word starts a new step.
+        if prev_end == from && !(added == " " && !b.undo[last - 1].added.ends_with(" ")) {
+            b.undo[last - 1].added.push(added)
+            merged = true
+        }
+    }
+    if !merged {
+        if b.undo.len() >= UNDO_LIMIT { let _ = b.undo.remove(0) catch { NotFound {} => return } }
+        b.undo.push(Change { at: from, removed: move removed, added: added.clone(), anchor: b.anchor, caret: b.caret, open: typing })
+    }
+    b.redo.clear()
+    b.splice(from, to, added)
+    b.caret = from + added.len()
+    b.anchor = b.caret
+}
+
+priv fn Buffer.splice(mut b: Buffer, from: u64, to: u64, added: str) {
+    let out = std.text.with_capacity(b.text.len() + added.len() + 16)
+    out.push(b.text[0..from])
+    out.push(added)
+    out.push(b.text[to..b.text.len()])
+    b.text = move out
+    b.rev += 1
+    b.goal = .None
+}
+
+/// Ends the current typing step, so the next key starts a new one.
+pub fn Buffer.seal(mut b: Buffer) {
+    let n = b.undo.len()
+    if n > 0 { b.undo[n - 1].open = false }
+}
+
+pub fn Buffer.insert(mut b: Buffer, added: str) {
+    let (a, z) = b.selection()
+    b.replace(a, z, added)
+}
+
+pub fn Buffer.undo_step(mut b: Buffer) -> bool {
+    let c = b.undo.pop() catch { NotFound {} => return false }
+    b.splice(c.at, c.at + c.added.len(), c.removed)
+    b.anchor = c.anchor
+    b.caret = c.caret
+    c.open = false
+    b.redo.push(move c)
+    true
+}
+
+pub fn Buffer.redo_step(mut b: Buffer) -> bool {
+    let c = b.redo.pop() catch { NotFound {} => return false }
+    b.splice(c.at, c.at + c.removed.len(), c.added)
+    b.caret = c.at + c.added.len()
+    b.anchor = b.caret
+    b.undo.push(move c)
+    true
+}
+
+pub fn Buffer.backspace(mut b: Buffer, word: bool) {
+    let (a, z) = b.selection()
+    if a != z { b.replace(a, z, ""); return }
+    b.replace(if word { word_left(b.text, a) } else { prev_char(b.text, a) }, a, "")
+}
+
+pub fn Buffer.delete(mut b: Buffer, word: bool) {
+    let (a, z) = b.selection()
+    if a != z { b.replace(a, z, ""); return }
+    b.replace(a, if word { word_right(b.text, a) } else { next_char(b.text, a) }, "")
+    b.caret = a
+    b.anchor = a
+}
+
+pub fn Buffer.place(mut b: Buffer, at: u64, extend: bool) {
+    b.caret = std.text.floor_char_boundary(b.text, std.num.min(at, b.text.len()))
+    if !extend { b.anchor = b.caret }
+    b.goal = .None
+    b.seal()
+}
+
+pub fn Buffer.select_all(mut b: Buffer) {
+    b.anchor = 0
+    b.caret = b.text.len()
+    b.goal = .None
+    b.seal()
+}
+
+/// Selects the word (or the run of other characters) at `at`.
+pub fn Buffer.select_word(mut b: Buffer, at: u64) {
+    let i = std.num.min(at, b.text.len())
+    let a = i
+    let z = i
+    while a > 0 && is_word(b.text.byte(a - 1)) { a -= 1 }
+    while z < b.text.len() && is_word(b.text.byte(z)) { z += 1 }
+    b.place(a, false)
+    b.place(z, true)
+}
+
+pub fn Buffer.select_line(mut b: Buffer, at: u64) {
+    let (a, z) = line_bounds(b.text, std.num.min(at, b.text.len()))
+    b.place(a, false)
+    b.place(std.num.min(z + 1, b.text.len()), true)
+}
+
+/// Start and end of the source line holding `at`, without its newline.
+pub fn line_bounds(text: str, at: u64) -> (u64, u64) {
+    let a = at
+    while a > 0 && text.byte(a - 1) != '\n' { a -= 1 }
+    (a, std.bytes.find_byte(text, at, text.len(), '\n'))
+}
+
+pub fn Buffer.move_caret(mut b: Buffer, m: Motion, extend: bool, rows: Vec<Row>) {
+    let (a, z) = b.selection()
+    let row = row_of(rows, b.caret)
+    let keep: Option<u64> = .None
+    let at = match m {
+        .Left => if !extend && a != z { a } else { prev_char(b.text, b.caret) }
+        .Right => if !extend && a != z { z } else { next_char(b.text, b.caret) }
+        .WordLeft => word_left(b.text, b.caret)
+        .WordRight => word_right(b.text, b.caret)
+        .RowStart => rows[row].start
+        .RowEnd => row_end(rows, row, b.text)
+        .Start => 0
+        .End => b.text.len()
+        .Up | .Down | .Page(_) => {
+            let col = b.goal ?? cols_between(b.text, rows[row].start, b.caret)
+            keep = .Some(col)
+            let step: i64 = match m { .Up => -1, .Down => 1, .Page(r) => r, _ => 0 }
+            let to = row.to_i64() + step
+            if to < 0 { if row == 0 { 0 } else { at_col(b.text, rows[0].start, row_end(rows, 0, b.text), col) } }
+            else {
+                let r = std.num.min(to.to_u64(), rows.len() - 1)
+                if r == row && step > 0 { b.text.len() } else { at_col(b.text, rows[r].start, row_end(rows, r, b.text), col) }
+            }
+        }
+    }
+    b.place(at, extend)
+    b.goal = keep
+}
+
+/// The last caret position that still shows on `row`.
+priv fn row_end(rows: Vec<Row>, row: u64, text: str) -> u64 {
+    let r = rows[row]
+    if row + 1 < rows.len() && rows[row + 1].line == r.line && r.end > r.start { prev_char(text, r.end) } else { r.end }
+}
+
+priv fn task_mark(c: u8) -> bool { c == ' ' || c == 'x' || c == 'X' }
+
+/// The list marker a new line after `line` should start with: bullets, tasks, numbers, quotes.
+priv fn next_marker(line: str, increment: bool = true) -> str {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    let indent: str = line[0..i].clone()
+    let rest: str = line[i..line.len()].clone()
+    if rest.starts_with("> ") { return "$indent> " }
+    for mark in ["- ", "* ", "+ "] {
+        if !rest.starts_with(mark) { continue }
+        let task = rest.len() >= 6 && rest.byte(2) == '[' && task_mark(rest.byte(3)) && rest.byte(4) == ']' && rest.byte(5) == ' '
+        return if task { "$indent$mark[ ] " } else { "$indent$mark" }
+    }
+    let d: u64 = 0
+    while d < rest.len() && d < 9 && std.text.is_ascii_digit(rest.byte(d)) { d += 1 }
+    if d > 0 && d + 1 < rest.len() && (rest.byte(d) == '.' || rest.byte(d) == ')') && rest.byte(d + 1) == ' ' {
+        if !increment { return line[0..i + d + 2].clone() }
+        let num = std.num.parse_u64(rest[0..d]) ?? 0
+        return "$indent${num + 1}${rest[d..d + 2]}"
+    }
+    indent
+}
+
+/// Enter: continues a list, or ends it when the item is still empty.
+pub fn Buffer.newline(mut b: Buffer) {
+    let (a, z) = b.selection()
+    let (s, _e) = line_bounds(b.text, a)
+    let line: str = b.text[s..a].clone()
+    let mark = next_marker(line)
+    if a == z && !mark.trim().is_empty() && line.len() == next_marker(line, false).len() {
+        // `- ` alone, or `9. ` before `10. `: the item is empty, so leave the list.
+        b.replace(s, a, "")
+        return
+    }
+    b.replace(a, z, "\n$mark")
+}
+
+/// Tab and Shift+Tab over every selected line, or two spaces at the caret.
+pub fn Buffer.indent(mut b: Buffer, out: bool) {
+    let (a, z) = b.selection()
+    if a == z && !out {
+        let (s, _e) = line_bounds(b.text, a)
+        if next_marker(b.text[s..a].clone()).trim().is_empty() { b.insert("  "); return }
+    }
+    let (first, _x) = line_bounds(b.text, a)
+    let (_y, last) = line_bounds(b.text, if z > a && b.text.byte(z - 1) == '\n' { z - 1 } else { z })
+    let block = ""
+    let head: i64 = 0
+    let total: i64 = 0
+    let at = first
+    while at <= last {
+        let end = std.bytes.find_byte(b.text, at, last, '\n')
+        let delta: i64 = 0
+        if out {
+            let k: u64 = 0
+            while k < 2 && at + k < end && b.text.byte(at + k) == ' ' { k += 1 }
+            block.push(b.text[at + k..end])
+            delta = 0 - k.to_i64()
+        } else {
+            block.push("  ")
+            block.push(b.text[at..end])
+            delta = 2
+        }
+        if at == first { head = delta }
+        total += delta
+        if end < last { block.push("\n") }
+        at = end + 1
+    }
+    if total == 0 { return }
+    let one = a == z
+    b.replace(first, last, block)
+    let start = std.num.max(first.to_i64(), a.to_i64() + head).to_u64()
+    b.place(start, false)
+    if !one { b.place(std.num.max(first.to_i64(), z.to_i64() + total).to_u64(), true) }
+}
+
+/// Wraps the selection in `mark`, or unwraps it when it already is.
+pub fn Buffer.toggle_mark(mut b: Buffer, mark: str) {
+    let (a, z) = b.selection()
+    let k = mark.len()
+    if a >= k && std.text.matches_at(b.text, a - k, mark) && std.text.matches_at(b.text, z, mark) {
+        let inner: str = b.text[a..z].clone()
+        b.replace(a - k, z + k, inner)
+        b.place(a - k, false)
+        b.place(z - k, true)
+        return
+    }
+    let inner: str = b.text[a..z].clone()
+    b.replace(a, z, "$mark$inner$mark")
+    b.place(a + k, false)
+    b.place(z + k, true)
+}
+
+/// Where the box of a task goes on a line: after its indent and, if it has one, its list mark.
+/// Returns that point, and whether the line already starts a list.
+priv fn box_at(line: str) -> (u64, bool) {
+    let n = line.len()
+    let i: u64 = 0
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '>') { i += 1 }
+    if i + 1 < n && (line.byte(i) == '-' || line.byte(i) == '*' || line.byte(i) == '+') && line.byte(i + 1) == ' ' { return (i + 2, true) }
+    let d = i
+    while d < n && line.byte(d) >= '0' && line.byte(d) <= '9' { d += 1 }
+    if d > i && d + 1 < n && (line.byte(d) == '.' || line.byte(d) == ')') && line.byte(d + 1) == ' ' { return (d + 2, true) }
+    (i, false)
+}
+
+/// One line with its box flipped, or given one. Also returns where the change begins.
+priv fn flipped(line: str) -> (str, u64) {
+    let (at, listed) = box_at(line)
+    if listed && at + 3 <= line.len() && line.byte(at) == '[' && task_mark(line.byte(at + 1)) && line.byte(at + 2) == ']' && (at + 3 == line.len() || line.byte(at + 3) == ' ' || line.byte(at + 3) == '\t') {
+        let mark: str = if line.byte(at + 1) == ' ' { "x" } else { " " }
+        return ("${line[0..at + 1]}$mark${line[at + 2..line.len()]}", at)
+    }
+    let added: str = if listed { "[ ] " } else { "- [ ] " }
+    ("${line[0..at]}$added${line[at..line.len()]}", at)
+}
+
+/// Checks or unchecks the task of each line the selection touches, making one where there is none.
+pub fn Buffer.toggle_task(mut b: Buffer) {
+    let (a, z) = b.selection()
+    let (first, _) = line_bounds(b.text, a)
+    // A selection that ends at the start of a line does not take that line.
+    let (_, last) = line_bounds(b.text, if z > a && b.text.byte(z - 1) == '\n' { z - 1 } else { z })
+    let block: str = b.text[first..last].clone()
+    let single = !block.contains("\n")
+    let out = ""
+    let caret = b.caret
+    let n: u64 = 0
+    for line in block.split("\n") {
+        let (next, from) = flipped(line)
+        if single && caret >= first + from { caret = caret + next.len() - line.len() }
+        if n > 0 { out.push("\n") }
+        out.push(next)
+        n += 1
+    }
+    let end = first + out.len()
+    b.seal()
+    b.replace(first, last, out)
+    b.seal()
+    if single { b.place(std.num.min(caret, end), false) } else { b.place(first, false); b.place(end, true) }
+}

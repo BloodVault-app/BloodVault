@@ -1,0 +1,241 @@
+/// Daily notes and templates, set up the way the vault already has them in `.obsidian`.
+namespace vault.daily
+
+/// The name a daily note gets when the vault does not say.
+pub const FORMAT: str = "YYYY-MM-DD"
+priv const TIME_FORMAT: str = "HH:mm"
+
+/// What the two settings files say. Empty means they did not say.
+pub struct Setup {
+    pub start: u64 = 1
+    pub folder: str = ""
+    pub format: str = ""
+    /// Note a new daily note starts from.
+    pub template: str = ""
+    /// Folder of the notes that can be inserted as templates.
+    pub templates: str = ""
+    pub date_format: str = ""
+    pub time_format: str = ""
+}
+
+priv fn field(json: str, key: str) -> str {
+    if json.trim().is_empty() { return "" }
+    let c = std.json.Cursor.new(json)
+    let got = c.opt_str(key) catch { std.json.Bad { .. } => .None }
+    got ?? ""
+}
+
+/// Reads `daily-notes.json` and `templates.json`, either of them possibly empty.
+pub fn setup(daily: str, templates: str) -> Setup {
+    Setup {
+        folder: field(daily, "folder"), format: field(daily, "format"), template: field(daily, "template")
+        templates: field(templates, "folder"), date_format: field(templates, "dateFormat")
+        time_format: field(templates, "timeFormat")
+    }
+}
+
+priv fn or(value: str, fallback: str) -> str { if value.trim().is_empty() { fallback.clone() } else { value.clone() } }
+
+/// `raw` as a folder of the vault, in the spelling it already has. Empty is the vault root,
+/// `.None` a place notes must not go.
+priv fn folder_of(raw: str, folders: Vec<str>) -> Option<str> {
+    let t: str = raw.trim().clone()
+    while t.starts_with("/") { t = t[1..t.len()].clone() }
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    if t.is_empty() { return .Some("") }
+    let rel = vault.path.clean(t)?
+    for part in rel.split("/") { if vault.path.is_ignored_dir(part.clone()) { return .None } }
+    for f in folders { if std.text.eq_ignore_ascii_case(f, rel) { return .Some(f.clone()) } }
+    .Some(rel)
+}
+
+/// Where the daily note of `now` lives, or `.None` when the settings name no usable file.
+pub fn path(set: Setup, folders: Vec<str>, now: std.time.DateTime) -> Option<str> {
+    let base = folder_of(set.folder, folders)?
+    let name = stamp(or(set.format, FORMAT), now)?
+    let rel = vault.path.clean_note(if base.is_empty() { name } else { "$base/$name" })?
+    let dir = folder_of(vault.path.folder(rel), folders)?
+    let file = vault.path.file_name(rel)
+    .Some(if dir.is_empty() { file } else { "$dir/$file" })
+}
+
+/// The note stored at `rel`, however its name is capitalized.
+pub fn find(ix: vault.index.Index, rel: str) -> Option<u64> {
+    for i in 0..ix.notes.len() { if std.text.eq_ignore_ascii_case(ix.notes[i].path, rel) { return .Some(i) } }
+    .None
+}
+
+/// The folder templates are taken from: the configured one, or a folder called Templates.
+pub fn templates_folder(set: Setup, folders: Vec<str>) -> str {
+    if !set.templates.trim().is_empty() { return folder_of(set.templates, folders) ?? "" }
+    for f in folders { if std.text.eq_ignore_ascii_case(f, "templates") { return f.clone() } }
+    ""
+}
+
+/// The note a new daily note copies: the configured one, or `Daily` among the templates.
+pub fn daily_template(set: Setup, ix: vault.index.Index) -> Option<u64> {
+    if !set.template.trim().is_empty() { return find(ix, vault.path.clean_note(set.template)?) }
+    let dir = templates_folder(set, ix.folders)
+    if dir.is_empty() { return .None }
+    find(ix, "$dir/Daily.md")
+}
+
+/// The templates whose name matches `query`, in the shape the palette lists.
+pub fn hits(ix: vault.index.Index, folder: str, query: str) -> vault.search.Results {
+    let out = vault.search.Results {}
+    if folder.is_empty() { return out }
+    let want = vault.scan.fold(query.trim())
+    let head = vault.scan.fold("$folder/")
+    for i in 0..ix.notes.len() {
+        if !vault.scan.fold(ix.notes[i].path).starts_with(head) { continue }
+        if !want.is_empty() && !vault.scan.fold(ix.notes[i].name).contains(want) { continue }
+        out.total += 1
+        if out.hits.len() < vault.search.LIMIT {
+            out.hits.push(vault.search.Hit { note: i.to_u32(), line: 0, in_text: false, score: 0 })
+        }
+    }
+    if !want.is_empty() { out.terms.push(want) }
+    out
+}
+
+priv fn two(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+priv fn token(c: u8, n: u64, at: std.time.DateTime) -> Option<str> {
+    let year = at.date.year
+    let month = at.date.month.to_u64()
+    let day = at.date.day.to_u64()
+    let hour = at.time.hour.to_u64()
+    let half = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let minute = at.time.minute.to_u64()
+    let second = at.time.second.to_u64()
+    if c == 'Y' && n == 4 { return .Some("$year") }
+    if c == 'Y' && n == 2 { return .Some(two((year % 100).to_u64())) }
+    if c == 'M' && n == 4 { return .Some(std.time.month_long(at.date.month).clone()) }
+    if c == 'M' && n == 3 { return .Some(std.time.month_short(at.date.month).clone()) }
+    if c == 'd' && n == 4 { return .Some(std.time.weekday_long(std.time.weekday(at.date)).clone()) }
+    if c == 'd' && n == 3 { return .Some(std.time.weekday_short(std.time.weekday(at.date)).clone()) }
+    if c == 'd' && n == 2 { return .Some(std.time.weekday_short(std.time.weekday(at.date))[0..2].clone()) }
+    if c == 'Q' && n == 1 { return .Some("${(month + 2) / 3}") }
+    if c == 'A' && n == 1 { return .Some(if hour < 12 { "AM" } else { "PM" }) }
+    if c == 'a' && n == 1 { return .Some(if hour < 12 { "am" } else { "pm" }) }
+    if n > 2 { return .None }
+    let value = if c == 'M' { month } else if c == 'D' { day } else if c == 'H' { hour }
+        else if c == 'h' { half } else if c == 'm' { minute } else if c == 's' { second } else { return .None }
+    .Some(if n == 2 { two(value) } else { "$value" })
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// `format` written for `at`, with the Moment.js tokens that name a day or a time, and `[text]`
+/// kept as it is. `.None` on a letter this does not read, so no note gets a wrong name.
+pub fn stamp(format: str, at: std.time.DateTime) -> Option<str> {
+    let out = ""
+    let n = format.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = format.byte(i)
+        if c == '[' {
+            let end = i + 1
+            while end < n && format.byte(end) != ']' { end += 1 }
+            if end >= n { return .None }
+            out.push(format[from..i])
+            out.push(format[i + 1..end])
+            i = end + 1
+            from = i
+        } else if c == 'D' && i + 1 < n && format.byte(i + 1) == 'o' {
+            let day = at.date.day.to_u64()
+            let suffix = if day >= 11 && day <= 13 { "th" } else if day % 10 == 1 { "st" }
+                else if day % 10 == 2 { "nd" } else if day % 10 == 3 { "rd" } else { "th" }
+            out.push(format[from..i])
+            out.push("$day$suffix")
+            i += 2
+            from = i
+        } else if is_letter(c) {
+            let end = i + 1
+            while end < n && format.byte(end) == c { end += 1 }
+            out.push(format[from..i])
+            out.push(token(c, end - i, at)?)
+            i = end
+            from = i
+        } else { i += 1 }
+    }
+    out.push(format[from..n])
+    .Some(out)
+}
+
+/// What goes in the place of `{{inner}}`, if it is one of the names templates use.
+priv fn value(inner: str, title: str, date: str, time: str, at: std.time.DateTime) -> Option<str> {
+    let colon: u64 = inner.find(":") ?? inner.len()
+    let name = std.text.ascii_lower_str(inner[0..colon].trim().clone())
+    let own: str = if colon < inner.len() { inner[colon + 1..inner.len()].trim().clone() } else { "" }
+    if name == "title" && colon == inner.len() { return .Some(title.clone()) }
+    if name == "date" { return stamp(or(own, date), at) }
+    if name == "time" { return stamp(or(own, time), at) }
+    .None
+}
+
+/// The template with `{{title}}`, `{{date}}` and `{{time}}` filled in. `{{date:FORMAT}}` picks
+/// its own format. Anything else between braces stays as written.
+pub fn fill(text: str, title: str, date: str, time: str, at: std.time.DateTime) -> str {
+    let out = ""
+    let n = text.len()
+    let from: u64 = 0
+    while from < n {
+        let open = from + (text[from..n].find("{{") ?? break)
+        let close = open + 2 + (text[open + 2..n].find("}}") ?? break)
+        if value(text[open + 2..close].clone(), title, date, time, at) is .Some(v) {
+            out.push(text[from..open])
+            out.push(v)
+            from = close + 2
+        } else {
+            out.push(text[from..open + 2])
+            from = open + 2
+        }
+    }
+    out.push(text[from..n])
+    out
+}
+
+/// The text of a new daily note at `rel`, from `template`. Its `{{date}}` is written like its name.
+pub fn daily_text(set: Setup, template: str, rel: str, now: std.time.DateTime) -> str {
+    let date = vault.path.file_name(or(set.format, FORMAT))
+    fill(template, vault.path.stem(rel), date, or(set.time_format, TIME_FORMAT), now)
+}
+
+/// The text to insert into the note at `rel`, from `template`.
+pub fn inserted_text(set: Setup, template: str, rel: str, now: std.time.DateTime) -> str {
+    fill(template, vault.path.stem(rel), or(set.date_format, FORMAT), or(set.time_format, TIME_FORMAT), now)
+}
+
+@derive(std.Json)
+priv struct Period { enabled: bool, folder: str = "", format: str = "", template: str = "" }
+@derive(std.Json)
+priv struct Periodic { daily: Period }
+
+pub fn Setup.calendar(mut set: Setup, calendar: str, periodic: str) {
+    let start = std.text.lower(field(calendar, "weekStart"))
+    let days: Vec<str> = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"]
+    for i in 0..days.len() { if start == days[i] { set.start = i } }
+    let data: Periodic = std.json.decode(periodic) catch { std.json.Bad { .. } => return }
+    if data.daily.enabled {
+        set.folder = data.daily.folder
+        set.format = data.daily.format
+        set.template = data.daily.template
+    }
+}
+
+pub fn shift(at: std.time.DateTime, days: i64) -> std.time.DateTime {
+    std.time.DateTime { date: std.time.add_days(at.date, days), time: at.time }
+}
+
+pub fn first(at: std.time.DateTime, by: i64) -> std.time.DateTime {
+    let day = shift(at, 1 - at.date.day.to_i64())
+    let next = if by < 0 { shift(day, -1) } else if by > 0 { shift(day, 32) } else { day }
+    shift(next, 1 - next.date.day.to_i64())
+}
+
+pub fn offset(day: std.time.DateTime, start: u64) -> u64 {
+    // The epoch was a Thursday.
+    ((std.time.days_from_civil(day.date) + 4 - start.to_i64()) % 7 + 7).to_u64() % 7
+}

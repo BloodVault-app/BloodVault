@@ -1,0 +1,16 @@
+{"notes":5000,"index_ms":192.2315,"list_ms":10.883,"read_ms":174.4306,"link_ms":6.9179}
+{"query":"dv:LIST FROM #garden","matches":637,"ms":0.9429}
+{"query":"dv:LIST FROM #garden","matches":637,"ms":0.6377}
+{"query":"dv:LIST FROM #garden","matches":637,"ms":0.5888}
+{"query":"dv:LIST FROM #garden","matches":637,"ms":0.5888}
+{"query":"dv:LIST FROM #garden","matches":637,"ms":0.585}
+{"query":"dv:TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30","matches":30,"ms":3.8962}
+{"query":"dv:TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30","matches":30,"ms":3.9975}
+{"query":"dv:TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30","matches":30,"ms":3.5685}
+{"query":"dv:TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30","matches":30,"ms":3.4985}
+{"query":"dv:TABLE created FROM #garden OR #active WHERE created >= date(2021-01-01) SORT created DESC LIMIT 30","matches":30,"ms":3.4678}
+{"query":"dv:TASK WHERE !completed","matches":10211,"ms":11.1831}
+{"query":"dv:TASK WHERE !completed","matches":10211,"ms":11.2406}
+{"query":"dv:TASK WHERE !completed","matches":10211,"ms":11.8391}
+{"query":"dv:TASK WHERE !completed","matches":10211,"ms":11.3567}
+{"query":"dv:TASK WHERE !completed","matches":10211,"ms":11.5123}

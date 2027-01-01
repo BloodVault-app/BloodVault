@@ -1,0 +1,241 @@
+/// BloodVault: `bloodvault [FOLDER|NOTE.md|NOTE.markdown]` opens a window, `bloodvault --bench FOLDER` measures without one.
+namespace vault
+
+priv const VERSION: str = "0.7.8"
+priv const USAGE: str = "usage: bloodvault [FOLDER|NOTE.md|NOTE.markdown]\n       bloodvault --bench FOLDER [QUERY ...]\n       bloodvault --version\n"
+
+@derive(Copy, Eq, Show)
+priv enum Win { Main }
+
+priv extern service Radeon {
+    fn cpu_ms() -> i64 = "bv_radeon_cpu_ms"
+}
+
+priv extern service Portable {
+    fn update() -> i32 = "bv_portable_update"
+}
+
+// Some AMD drivers keep a worker spinning until enough frames have been
+// presented (GPUOpen-Drivers/AMD-Gfx-Drivers#106). Check the first long
+// wait, after indexing. Only a busy process gets a single burst of frames.
+@derive(Copy)
+pub struct RadeonIdle {
+    pub checked: bool = false
+    priv since: u64 = 0
+    priv cpu: i64 = -1
+    priv frames: u64 = 0
+}
+
+pub fn RadeonIdle.sample(mut idle: RadeonIdle, now: u64, cpu: i64) {
+    if idle.checked { return }
+    if cpu < 0 { idle.checked = true; return }
+    let elapsed = now - idle.since
+    if idle.cpu >= 0 && elapsed >= 400 {
+        idle.checked = true
+        // Ignore timer noise and occasional background work below 10% of a core.
+        // On Radeon 31.0.21925.1001, 120 turns still spun and 135 settled.
+        if cpu >= idle.cpu && (cpu - idle.cpu).to_u64() >= elapsed / 10 { idle.frames = 160 }
+    }
+    idle.since = now
+    idle.cpu = cpu
+}
+
+pub fn RadeonIdle.redraw(mut idle: RadeonIdle, now: u64) -> bool {
+    if idle.frames == 0 || now - idle.since >= 3000 { return false }
+    idle.frames -= 1
+    true
+}
+
+/// A closed pipe is the reader's choice, not a failure of ours.
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return } }
+priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn shell(s: vault.app.State, mut sh: ui.app.Shell<Win, vault.app.Msg>) {
+    let name = vault.path.file_name(std.text.replace_ascii_byte(s.root, '\\', '/'))
+    let title = if name.is_empty() { "BloodVault" } else { "$name - BloodVault" }
+    sh.window_with(.Main, title, ui.app.WindowSpec {
+        theme: if s.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+        kind: .Standard {
+            initial_size: ui.Size { w: s.w, h: s.h }
+            min: .Some(ui.Size { w: 720.0, h: 420.0 })
+            close: .Ask
+        }
+    })
+    sh.on_close(.Close)
+    sh.on_change { info => .Window { w: info.w, h: info.h } }
+}
+
+priv fn window(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, vault.disk.Birth, ui.WindowHost, ui.desktop.Host, vault.plugins.Js, Radeon, vault.chat.Transport } {
+    let r = ui.app.Runner.open<Win, vault.app.Msg>()
+    r.font(vault.page.ITALIC, "SegoeUI-Italic")
+    r.font(vault.page.BOLD_ITALIC, "SegoeUI-BoldItalic")
+    // Wake now and then for the memory figure.
+    r.set_idle_wait_ms(2000)
+    let s = vault.app.State.new()
+    if vault.work.window_size_kept() is .Some((w, h)) { s.w = w; s.h = h }
+    s.light = vault.work.light_kept()
+    // Web links do not open on Linux yet, so the button would only fail there.
+    s.star = !std.os.linux() && vault.work.star_wanted()
+    s.mac = !std.os.windows() && !std.os.linux()
+    if !root.is_empty() {
+        s.loading = true
+        s.jobs.push(.Load(root.clone()))
+    }
+    let fonts = vault.page.Fonts.new()
+    let ready = false
+    let grab = false
+    let focused = true
+    let quiet = vault.app.Quiet {}
+    let idle = RadeonIdle { checked: !std.os.windows() }
+    let session = ""
+    let shown: u8 = 0
+    let clock = std.time.Timer.start()
+    let (last_w, last_h) = (s.w, s.h)
+    let size_changed_at: u64 = 0
+    let size_pending = false
+    while r.next(mut s, shell, { _, st, mut v => vault.view.draw(st, mut v) }, vault.app.update) {
+        let host = r.window_handle(.Main)
+        if host == 0 { continue }
+        let dirty = false
+        // Leaving the window writes what is pending. Coming back reads what others changed.
+        if r.window(.Main) is .Some(info) && info.focused != focused {
+            focused = info.focused
+            if !focused { s.autosave() } else if !s.root.is_empty() { s.jobs.push(.Refresh) }
+        }
+        if quiet.due(s.unsaved_mark(), clock.elapsed_ns() / 1000000) { s.autosave() }
+        provide { vault.page.Metrics.Host(host) } {
+            if !ready {
+                ready = true
+                s.cell = vault.page.Metrics.width("0".repeat(64), vault.page.MONO, vault.app.EDIT_PT) / 64.0
+                if r.window(.Main) is .Some(info) && info.w > 0.0 { s.w = info.w; s.h = info.h }
+                dirty = true
+            }
+            if vault.work.run(mut s, host) { dirty = true }
+            if s.chat.poll() { dirty = true }
+            if s.sync(mut fonts) { dirty = true }
+        }
+        // Text gets the I-beam and links the hand. A dialog or a list over them takes the arrow.
+        let shape: u8 = if s.palette is .Some(_) || !(s.dialog is .None) { vault.app.ARROW } else { s.pointer }
+        if shape != shown || shape != vault.app.ARROW {
+            let custom = false
+            if std.os.linux() { custom = vault.plugins.Js.canvas_cursor(shape.to_i32()) == 0 }
+            if !custom {
+                let cursor: ui.PointerCursor = if shape == vault.app.IBEAM { .Text }
+                    else if shape == vault.app.HAND { .Pointer }
+                    else if shape == vault.app.RESIZE_EW { .ResizeEW }
+                    else if shape == vault.app.RESIZE_NS { .ResizeNS }
+                    else if shape == vault.app.RESIZE_NWSE || shape == vault.app.RESIZE_NESW { .ResizeEW }
+                    else { .Default }
+                let _ = ui.WindowHost.set_cursor(host, cursor.raw())
+            }
+            shown = shape
+        }
+        // While the graph is settling, every frame moves it on.
+        if s.animate() { dirty = true }
+        // Wait until resizing settles before writing, and flush on exit below.
+        if s.w >= 720.0 && s.h >= 420.0 && (s.w != last_w || s.h != last_h) {
+            last_w = s.w
+            last_h = s.h
+            size_changed_at = clock.elapsed_ns() / 1000000
+            size_pending = true
+        }
+        if size_pending && clock.elapsed_ns() / 1000000 >= size_changed_at + 500 {
+            vault.work.keep_window_size(last_w, last_h)
+            size_pending = false
+        }
+        // The tabs are written down as they change.
+        if !s.loading && !s.root.is_empty() {
+            let now = s.session()
+            if now != session {
+                vault.work.keep(s.root, now)
+                session = now
+            }
+        }
+        let ram = (std.perf.rss_bytes() ?? 0) / 1048576
+        if ram != s.ram_mb { s.ram_mb = ram; dirty = true }
+        // The editor can only take the keyboard once a frame has drawn it.
+        if grab { grab = false; let _ = r.send(mut s, .Main, .Grab, vault.app.update) }
+        if s.grab { s.grab = false; grab = true; dirty = true }
+        let now_ms = clock.elapsed_ns() / 1000000
+        if !idle.checked {
+            // Don't count work between waits (for example, a vault refresh).
+            if dirty { idle = RadeonIdle {} } else { idle.sample(now_ms, Radeon.cpu_ms()) }
+        }
+        if idle.redraw(now_ms) { dirty = true }
+        if dirty { r.invalidate_all(); r.wake_now() }
+        // Look more often while there is text to write.
+        r.set_idle_wait_ms(if s.chat.waiting { 120 } else if s.unsaved_mark() != 0 { 200 } else if !idle.checked { 500 } else { 2000 })
+        if s.done { r.request_quit() }
+    }
+    vault.chat.Transport.drop()
+    if size_pending { vault.work.keep_window_size(last_w, last_h) }
+    r.close()
+    0
+}
+
+priv fn bench(root: str, queries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, vault.disk.Birth } {
+    let got = vault.disk.load(root) catch {
+        std.sys.IoError { kind, path } => { complain("bloodvault: $path: $kind"); return 1 }
+    }
+    let total = got.list_ns + got.read_ns + got.link_ns
+    say("{\"notes\":${got.index.len()},\"index_ms\":${total.to_f64() / 1.0e6},\"list_ms\":${got.list_ns.to_f64() / 1.0e6},\"read_ms\":${got.read_ns.to_f64() / 1.0e6},\"link_ms\":${got.link_ns.to_f64() / 1.0e6}}\n")
+    for q in queries {
+        for _ in 0..5 {
+            let now = std.time.local(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => return 2 }
+            let t = std.time.Timer.start()
+            let count = if q.starts_with("dv:") {
+                let result = vault.dql.run(got.index, q[3..q.len()].clone(), "${now.date}", got.skipped.len())
+                if !result.error.is_empty() { complain(result.error); return 2 }
+                result.rows.len()
+            } else { vault.search.run(got.index, q).total }
+            let took = t.elapsed_ns()
+            say("{\"query\":${std.json.encode(q)},\"matches\":$count,\"ms\":${took.to_f64() / 1.0e6}}\n")
+        }
+    }
+    0
+}
+
+/// What the command line asks for. `std.os.args` leaves the program's own name out.
+@derive(Eq, Show)
+pub enum Command {
+    Open { folder: str }
+    Bench { folder: str, queries: Vec<str> }
+    Version
+    Help
+    Wrong { why: str }
+}
+
+pub fn parse(args: Vec<str>) -> Command {
+    if args.is_empty() { return .Open { folder: "" } }
+    let first = args[0].clone()
+    if first == "--version" { return .Version }
+    if first == "--help" || first == "-h" { return .Help }
+    if first == "--bench" {
+        if args.len() < 2 { return .Wrong { why: "--bench needs a folder" } }
+        let queries: Vec<str> = []
+        for i in 2..args.len() { queries.push(args[i].clone()) }
+        return .Bench { folder: args[1].clone(), queries }
+    }
+    if first.starts_with("-") { return .Wrong { why: "unknown option $first" } }
+    if args.len() > 1 { return .Wrong { why: "one folder at a time" } }
+    .Open { folder: first }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, vault.disk.Birth } {
+        match parse(std.os.args()) {
+            .Version => { say("bloodvault $VERSION\n"); 0 }
+            .Help => { say(USAGE); 0 }
+            .Wrong { why } => { complain("bloodvault: $why\n$USAGE"); 2 }
+            .Bench { folder, queries } => bench(folder, queries)
+            .Open { folder } => {
+                let root = if folder.is_empty() { vault.work.last_vault() } else {
+                    vault.work.tidy(std.sys.Fs.resolve(folder) catch { std.sys.IoError { .. } => folder.clone() })
+                }
+                let status = provide { ui.WindowHost, ui.desktop.Host.Live, vault.plugins.Js, Radeon, vault.chat.Transport } { window(root) }
+                if status == 0 && std.os.windows() { provide { Portable } { let _ = Portable.update() } }
+                status
+            }
+        }
+    }
+}

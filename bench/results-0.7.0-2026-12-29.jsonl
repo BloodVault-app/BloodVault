@@ -1,0 +1,82 @@
+{"part": "machine", "cpu": "AMD Ryzen 5 5600G with Radeon Graphics", "gpu": "AMD Radeon(TM) Graphics", "cores": 6, "threads": 12, "memory": 16425680896, "system": "Windows-11-10.0.26200-SP0", "bloodvault": "bloodvault 0.7.0", "blood": "0.0.25", "obsidian": "1.16.2", "notes": 5000, "date": "2026-12-29T09:21:27-03:00", "command": "bench/bench.py --work F:/Dev/blood/scratch/bv07 --out F:/Dev/blood/scratch/bv07/comparison.jsonl"}
+{"part": "size", "app": "BloodVault", "files": 1, "bytes": 5671424}
+{"part": "size", "app": "Obsidian", "files": 87, "bytes": 406410029}
+{"part": "size", "app": "Obsidian update in the profile", "files": 1, "bytes": 25644201}
+{"part": "start", "app": "BloodVault", "run": 1, "window_ms": 151.7, "vault_ms": 400.8, "title": "vault-5000 - BloodVault"}
+{"part": "start", "app": "Obsidian", "run": 1, "window_ms": 1754.8, "vault_ms": 2498.8, "title": "vault-5000 - Obsidian 1.16.2"}
+{"part": "start", "app": "BloodVault", "run": 2, "window_ms": 254.8, "vault_ms": 664.9, "title": "vault-5000 - BloodVault"}
+{"part": "start", "app": "Obsidian", "run": 2, "window_ms": 1607.5, "vault_ms": 2730.0, "title": "Nueva pesta\u00f1a - vault-5000 - Obsidian 1.16.2"}
+{"part": "start", "app": "BloodVault", "run": 3, "window_ms": 269.9, "vault_ms": 696.6, "title": "vault-5000 - BloodVault"}
+{"part": "start", "app": "Obsidian", "run": 3, "window_ms": 1143.1, "vault_ms": 1537.5, "title": "vault-5000 - Obsidian 1.16.2"}
+{"part": "start", "app": "BloodVault", "run": 4, "window_ms": 440.0, "vault_ms": 1121.1, "title": "vault-5000 - BloodVault"}
+{"part": "start", "app": "Obsidian", "run": 4, "window_ms": 953.7, "vault_ms": 1366.6, "title": "vault-5000 - Obsidian 1.16.2"}
+{"part": "start", "app": "BloodVault", "run": 5, "window_ms": 171.0, "vault_ms": 501.5, "title": "vault-5000 - BloodVault"}
+{"part": "start", "app": "Obsidian", "run": 5, "window_ms": 872.1, "vault_ms": 1289.7, "title": "vault-5000 - Obsidian 1.16.2"}
+{"part": "idle", "app": "BloodVault", "run": 1, "processes": 1, "working_set": 229703680, "private": 241500160, "each": [229703680], "cpu_percent_of_one_core": 83.2}
+{"part": "idle", "app": "Obsidian", "run": 1, "processes": 4, "working_set": 572559360, "private": 458297344, "each": [116129792, 137052160, 46718976, 272658432], "cpu_percent_of_one_core": 1.95}
+{"part": "idle", "app": "BloodVault", "run": 2, "processes": 1, "working_set": 219475968, "private": 241586176, "each": [219475968], "cpu_percent_of_one_core": 90.62}
+{"part": "idle", "app": "Obsidian", "run": 2, "processes": 4, "working_set": 579063808, "private": 454983680, "each": [122032128, 46854144, 268120064, 142057472], "cpu_percent_of_one_core": 0.0}
+{"part": "idle", "app": "BloodVault", "run": 3, "processes": 1, "working_set": 219766784, "private": 241856512, "each": [219766784], "cpu_percent_of_one_core": 100.0}
+{"part": "idle", "app": "Obsidian", "run": 3, "processes": 4, "working_set": 560553984, "private": 458600448, "each": [120483840, 128774144, 46931968, 264364032], "cpu_percent_of_one_core": 3.91}
+{"part": "index", "app": "BloodVault", "run": 1, "notes": 5000, "index_ms": 95.6722, "list_ms": 8.2793, "read_ms": 80.1129, "link_ms": 7.28}
+{"part": "index", "app": "BloodVault", "run": 2, "notes": 5000, "index_ms": 89.7023, "list_ms": 9.0311, "read_ms": 73.9269, "link_ms": 6.7443}
+{"part": "index", "app": "BloodVault", "run": 3, "notes": 5000, "index_ms": 91.7697, "list_ms": 9.9128, "read_ms": 73.5404, "link_ms": 8.3165}
+{"part": "index", "app": "BloodVault", "run": 4, "notes": 5000, "index_ms": 89.043, "list_ms": 9.2489, "read_ms": 73.2658, "link_ms": 6.5283}
+{"part": "index", "app": "BloodVault", "run": 5, "notes": 5000, "index_ms": 87.7995, "list_ms": 8.4685, "read_ms": 72.526, "link_ms": 6.805}
+{"part": "index", "app": "Obsidian", "run": 1, "notes": 5000, "index_ms": 4926.6, "page": "visible"}
+{"part": "index", "app": "Obsidian", "run": 2, "notes": 5000, "index_ms": 6349.4, "page": "visible"}
+{"part": "index", "app": "Obsidian", "run": 3, "notes": 5000, "index_ms": 6286.8, "page": "visible"}
+{"part": "index", "app": "Obsidian", "run": 4, "notes": 5000, "index_ms": 5130.3, "page": "visible"}
+{"part": "index", "app": "Obsidian", "run": 5, "notes": 5000, "index_ms": 6871, "page": "visible"}
+{"part": "search", "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9639}
+{"part": "search", "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.9068}
+{"part": "search", "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7915}
+{"part": "search", "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.7352}
+{"part": "search", "app": "BloodVault", "query": "greenhouse", "matches": 751, "ms": 1.6938}
+{"part": "search", "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7274}
+{"part": "search", "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.7265}
+{"part": "search", "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.6942}
+{"part": "search", "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.6563}
+{"part": "search", "app": "BloodVault", "query": "sourdough", "matches": 715, "ms": 1.619}
+{"part": "search", "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.801}
+{"part": "search", "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.7357}
+{"part": "search", "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.6859}
+{"part": "search", "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.7421}
+{"part": "search", "app": "BloodVault", "query": "packet loss", "matches": 748, "ms": 1.6839}
+{"part": "search", "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.5872}
+{"part": "search", "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.6705}
+{"part": "search", "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.6593}
+{"part": "search", "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.613}
+{"part": "search", "app": "BloodVault", "query": "mountain hut", "matches": 756, "ms": 1.6187}
+{"part": "search", "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5445}
+{"part": "search", "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.478}
+{"part": "search", "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.4492}
+{"part": "search", "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.549}
+{"part": "search", "app": "BloodVault", "query": "dovetail", "matches": 730, "ms": 1.5142}
+{"part": "search", "app": "Obsidian", "query": "greenhouse", "matches": 751, "ms": 94.8, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "greenhouse", "matches": 751, "ms": 25.1, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "greenhouse", "matches": 751, "ms": 22.8, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "greenhouse", "matches": 751, "ms": 28.1, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "greenhouse", "matches": 751, "ms": 57, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "sourdough", "matches": 715, "ms": 96.3, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "sourdough", "matches": 715, "ms": 20.4, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "sourdough", "matches": 715, "ms": 24.4, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "sourdough", "matches": 715, "ms": 20.1, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "sourdough", "matches": 715, "ms": 18.6, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "packet loss", "matches": 748, "ms": 50.4, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "packet loss", "matches": 748, "ms": 23.5, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "packet loss", "matches": 748, "ms": 23.8, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "packet loss", "matches": 748, "ms": 22.5, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "packet loss", "matches": 748, "ms": 23.1, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "mountain hut", "matches": 756, "ms": 46.2, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "mountain hut", "matches": 756, "ms": 23, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "mountain hut", "matches": 756, "ms": 21.8, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "mountain hut", "matches": 756, "ms": 23.3, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "mountain hut", "matches": 756, "ms": 22, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "dovetail", "matches": 730, "ms": 38.4, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "dovetail", "matches": 730, "ms": 18.3, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "dovetail", "matches": 730, "ms": 20.4, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "dovetail", "matches": 730, "ms": 19.6, "page": "visible"}
+{"part": "search", "app": "Obsidian", "query": "dovetail", "matches": 730, "ms": 21.2, "page": "visible"}
+{"part": "summary", "app": "BloodVault", "disk_bytes": 5671424, "window_ms": 254.8, "vault_ms": 664.9, "index_ms": 89.7023, "search_ms": 1.6942, "working_set": 219766784, "private": 241586176, "processes": 1}
+{"part": "summary", "app": "Obsidian", "disk_bytes": 406410029, "window_ms": 1143.1, "vault_ms": 1537.5, "index_ms": 6286.8, "search_ms": 23, "working_set": 572559360, "private": 458297344, "processes": 4}

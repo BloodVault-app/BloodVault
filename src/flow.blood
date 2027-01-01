@@ -1,0 +1,846 @@
+/// Mermaid flowcharts drawn natively: the text is read, laid out in ranks and turned into boxes,
+/// lines and words. Anything this does not read stays on screen as code.
+namespace vault.flow
+
+priv const MAX_NODES: u64 = 150
+priv const MAX_EDGES: u64 = 300
+priv const MAX_STROKES: u64 = 1500
+priv const PT: f32 = 13.5
+priv const ROW: f32 = 18.0
+priv const WIDEST: f32 = 220.0
+
+@derive(Copy, Eq, Show)
+pub enum Dir { Down, Up, Right, Left }
+
+@derive(Copy, Eq, Show)
+pub enum Shape { Rect, Round, Stadium, Circle, Diamond, Hexagon, Sub, Store }
+
+@derive(Copy, Eq, Show)
+pub enum Style { Solid, Dotted, Thick, Hidden }
+
+pub struct Node { pub id: str, pub label: str, pub shape: Shape = .Rect }
+
+pub struct Edge {
+    pub from: u64
+    pub to: u64
+    pub style: Style = .Solid
+    /// Whether an arrow points at `to`, and at `from`.
+    pub head: bool = true
+    pub tail: bool = false
+    pub label: str = ""
+}
+
+pub struct Graph {
+    pub dir: Dir = .Down
+    pub nodes: Vec<Node> = []
+    pub edges: Vec<Edge> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ink { Fill, Border, Wire, Back, Text, Note, S0, S1, S2, S3, S4 }
+
+@derive(Copy)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub radius: f32, pub ink: Ink }
+
+@derive(Copy)
+pub struct Stroke { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32, pub width: f32, pub ink: Ink }
+
+@derive(Copy)
+pub struct Tri { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub cx: f32, pub cy: f32, pub ink: Ink }
+
+/// `size` 0 means that of the drawing.
+pub struct Word { pub x: f32, pub y: f32, pub w: f32, pub text: str, pub ink: Ink, pub size: f32 = 0.0, pub face: u8 = 0 }
+
+/// Painted in this order: strokes and triangles, then rectangles, then words.
+pub struct Drawing {
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Point size of the words.
+    pub size: f32 = PT
+    pub rects: Vec<Rect> = []
+    pub strokes: Vec<Stroke> = []
+    pub tris: Vec<Tri> = []
+    pub words: Vec<Word> = []
+    /// Lines that go over the rectangles, as a chart's line goes over its bars.
+    pub over: Vec<Stroke> = []
+}
+
+// Reading the text.
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128
+}
+
+priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+priv fn has(s: str, i: u64, want: str) -> bool {
+    if i + want.len() > s.len() { return false }
+    for k in 0..want.len() { if s.byte(i + k) != want.byte(k) { return false } }
+    true
+}
+
+priv fn skip_space(s: str, i: u64) -> u64 {
+    let k = i
+    while k < s.len() && (s.byte(k) == ' ' || s.byte(k) == '\t') { k += 1 }
+    k
+}
+
+/// Where `want` next shows at or after `from`, or the length of `s`.
+priv fn next(s: str, from: u64, want: str) -> u64 {
+    let k = from
+    while k < s.len() && !has(s, k, want) { k += 1 }
+    k
+}
+
+/// Statements end at a new line, or at a `;` outside brackets and quotes.
+priv fn statements(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in src.split("\n") {
+        let l: str = line.trim().clone()
+        if l.is_empty() || l.starts_with("%%") { continue }
+        let from: u64 = 0
+        let depth: u64 = 0
+        let quoted = false
+        for i in 0..l.len() {
+            let c = l.byte(i)
+            if c == '"' { quoted = !quoted }
+            else if quoted { continue }
+            else if c == '[' || c == '(' || c == '{' { depth += 1 }
+            else if (c == ']' || c == ')' || c == '}') && depth > 0 { depth -= 1 }
+            else if c == ';' && depth == 0 {
+                let part: str = l[from..i].trim().clone()
+                if !part.is_empty() { out.push(part) }
+                from = i + 1
+            }
+        }
+        let rest: str = l[from..l.len()].trim().clone()
+        if !rest.is_empty() { out.push(rest) }
+    }
+    out
+}
+
+/// A label as written, without quotes and with its line breaks.
+priv fn plain(raw: str) -> str {
+    let t: str = raw.trim().clone()
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { t = t[1..t.len() - 1].clone() }
+    if t.len() >= 2 && t.starts_with("`") && t.ends_with("`") { t = t[1..t.len() - 1].clone() }
+    t.replace("<br/>", "\n").replace("<br />", "\n").replace("<br>", "\n").replace("\\n", "\n")
+}
+
+priv struct Opening { open: str, close: str, shape: Shape }
+
+priv fn openings() -> Vec<Opening> {
+    [
+        Opening { open: "([", close: "])", shape: .Stadium }, Opening { open: "[[", close: "]]", shape: .Sub },
+        Opening { open: "[(", close: ")]", shape: .Store }, Opening { open: "((", close: "))", shape: .Circle },
+        Opening { open: "{{", close: "}}", shape: .Hexagon }, Opening { open: "[/", close: "/]", shape: .Rect },
+        Opening { open: "[\\", close: "\\]", shape: .Rect }, Opening { open: "[", close: "]", shape: .Rect },
+        Opening { open: "(", close: ")", shape: .Round }, Opening { open: "{", close: "}", shape: .Diamond },
+        Opening { open: ">", close: "]", shape: .Rect },
+    ]
+}
+
+/// Reads one node at `i`, adds it to `g` when it is new, and returns it with where it ended.
+priv fn node(mut g: Graph, s: str, i: u64) -> Option<(u64, u64)> {
+    let k = skip_space(s, i)
+    let from = k
+    while k < s.len() {
+        let c = s.byte(k)
+        if is_word(c) || ((c == '-' || c == '.') && k > from && is_word(at(s, k + 1))) { k += 1 } else { break }
+    }
+    if k == from { return .None }
+    let id: str = s[from..k].clone()
+    let label: str = ""
+    let shape: Shape = .Rect
+    let given = false
+    for o in openings() {
+        if !has(s, k, o.open) { continue }
+        let start = skip_space(s, k + o.open.len())
+        let close: u64 = 0
+        if at(s, start) == '"' {
+            let quote = next(s, start + 1, "\"")
+            close = next(s, quote + 1, o.close)
+        } else { close = next(s, start, o.close) }
+        if close >= s.len() { return .None }
+        label = plain(s[start..close].clone())
+        shape = o.shape
+        given = true
+        k = close + o.close.len()
+        break
+    }
+    // A style class after the node changes nothing here.
+    if has(s, k, ":::") {
+        k += 3
+        while k < s.len() && (is_word(s.byte(k)) || s.byte(k) == '-') { k += 1 }
+    }
+    let n: u64 = 0
+    while n < g.nodes.len() && g.nodes[n].id != id { n += 1 }
+    if n == g.nodes.len() {
+        if n >= MAX_NODES { return .None }
+        g.nodes.push(Node { id: id.clone(), label: id })
+    }
+    if given { g.nodes[n].label = label; g.nodes[n].shape = shape }
+    .Some((n, k))
+}
+
+/// `a & b & c`.
+priv fn group(mut g: Graph, s: str, i: u64) -> Option<(Vec<u64>, u64)> {
+    let out: Vec<u64> = []
+    let k = i
+    loop {
+        let (n, end) = node(mut g, s, k)?
+        out.push(n)
+        k = skip_space(s, end)
+        if at(s, k) != '&' { break }
+        k += 1
+    }
+    .Some((out, k))
+}
+
+priv struct Link { style: Style, head: bool, tail: bool, label: str, end: u64 }
+
+priv fn run_of(s: str, i: u64, c: u8) -> u64 {
+    let n: u64 = 0
+    while at(s, i + n) == c { n += 1 }
+    n
+}
+
+/// An arrow or a line, with the text written on it.
+priv fn link(s: str, i: u64) -> Option<Link> {
+    let k = skip_space(s, i)
+    let tail = at(s, k) == '<'
+    if tail { k += 1 }
+    let style: Style = .Solid
+    let head = false
+    let label: str = ""
+    if has(s, k, "~~~") {
+        style = .Hidden
+        k += run_of(s, k, '~')
+    } else if has(s, k, "-.") {
+        style = .Dotted
+        k += 1 + run_of(s, k + 1, '.')
+        if has(s, k, "->") { head = true; k += 2 }
+        else if at(s, k) == '-' { k += 1 }
+        else {
+            // `-. text .->`
+            let close = next(s, k, ".-")
+            if close >= s.len() { return .None }
+            label = plain(s[k..close].clone())
+            k = close + 2
+            if at(s, k) == '>' { head = true; k += 1 }
+        }
+    } else if has(s, k, "--") || has(s, k, "==") {
+        let c = s.byte(k)
+        if c == '=' { style = .Thick }
+        let n = run_of(s, k, c)
+        let after = at(s, k + n)
+        let round = (after == 'o' || after == 'x') && !is_word(at(s, k + n + 1))
+        if after == '>' || round { head = true; k += n + 1 }
+        else if n >= 3 { k += n }
+        else {
+            // `-- text -->`
+            let close = next(s, k + 2, if c == '-' { "--" } else { "==" })
+            if close >= s.len() { return .None }
+            label = plain(s[k + 2..close].clone())
+            k = close + run_of(s, close, c)
+            if at(s, k) == '>' { head = true; k += 1 }
+        }
+    } else { return .None }
+    k = skip_space(s, k)
+    if at(s, k) == '|' {
+        let close = next(s, k + 1, "|")
+        if close >= s.len() { return .None }
+        label = plain(s[k + 1..close].clone())
+        k = close + 1
+    }
+    .Some(Link { style, head, tail, label, end: k })
+}
+
+priv fn statement(mut g: Graph, s: str) -> bool {
+    let (left, i) = if group(mut g, s, 0) is .Some(first) { first } else { return false }
+    let from = left
+    let k = i
+    while k < s.len() {
+        let l = if link(s, k) is .Some(l) { l } else { return false }
+        let (to, end) = if group(mut g, s, l.end) is .Some(found) { found } else { return false }
+        for a in from {
+            for b in to {
+                if g.edges.len() >= MAX_EDGES { return false }
+                g.edges.push(Edge { from: a, to: b, style: l.style, head: l.head, tail: l.tail, label: l.label.clone() })
+            }
+        }
+        from = to
+        k = end
+    }
+    true
+}
+
+priv fn first_word(s: str) -> str {
+    let k: u64 = 0
+    while k < s.len() && s.byte(k) != ' ' && s.byte(k) != '\t' { k += 1 }
+    s[0..k].clone()
+}
+
+/// The flowchart in `src`, or `.None` when it is another kind of diagram or uses something this
+/// does not draw, such as subgraphs.
+pub fn parse(src: str) -> Option<Graph> {
+    let lines = statements(src)
+    if lines.is_empty() { return .None }
+    let head = first_word(lines[0])
+    if head != "graph" && head != "flowchart" { return .None }
+    let g = Graph {}
+    let way: str = lines[0][head.len()..lines[0].len()].trim().clone()
+    g.dir = if way == "" || way == "TD" || way == "TB" { .Down }
+        else if way == "BT" { .Up }
+        else if way == "LR" { .Right }
+        else if way == "RL" { .Left }
+        else { return .None }
+    for i in 1..lines.len() {
+        let line: str = lines[i].clone()
+        let word = first_word(line)
+        // Colors and clicks change nothing that is drawn here.
+        if word == "style" || word == "classDef" || word == "class" || word == "linkStyle" || word == "click"
+            || word == "accTitle:" || word == "accDescr:" { continue }
+        if word == "subgraph" || word == "end" { return .None }
+        if !statement(mut g, line) { return .None }
+    }
+    if g.nodes.is_empty() { .None } else { .Some(g) }
+}
+
+// Laying it out.
+
+/// A node of the layout: a real one, or a point a long edge passes through.
+priv struct Spot {
+    rank: u64 = 0
+    /// Size across the ranks and along them.
+    across: f32 = 0.0
+    along: f32 = 0.0
+    pos: f32 = 0.0
+    dummy: bool = false
+    up: Vec<u64> = []
+    down: Vec<u64> = []
+}
+
+/// Marks the edges that close a cycle, and returns the order the nodes were first seen in.
+priv fn cycles(g: Graph, mut back: Vec<bool>) -> Vec<u64> {
+    let n = g.nodes.len()
+    let state: Vec<u8> = Vec.filled(n, 0)
+    let seen: Vec<u64> = Vec.filled(n, 0)
+    let count: u64 = 0
+    let stack: Vec<(u64, u64)> = []
+    for root in 0..n {
+        if state[root] != 0 { continue }
+        state[root] = 1
+        seen[root] = count
+        count += 1
+        stack.push((root, 0))
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let (v, e) = stack[top]
+            if e >= g.edges.len() {
+                state[v] = 2
+                let _ = stack.pop() catch { NotFound {} => (0u64, 0u64) }
+                continue
+            }
+            stack[top] = (v, e + 1)
+            if g.edges[e].from != v || g.edges[e].to == v { continue }
+            let w = g.edges[e].to
+            if state[w] == 1 { back[e] = true }
+            else if state[w] == 0 {
+                state[w] = 1
+                seen[w] = count
+                count += 1
+                stack.push((w, 0))
+            }
+        }
+    }
+    seen
+}
+
+/// The two ends of edge `e`, the one in the earlier rank first.
+priv fn ends(g: Graph, back: Vec<bool>, e: u64) -> (u64, u64) {
+    if back[e] { (g.edges[e].to, g.edges[e].from) } else { (g.edges[e].from, g.edges[e].to) }
+}
+
+/// Puts each node one rank after the last node that leads to it.
+priv fn ranks(g: Graph, back: Vec<bool>, mut spots: Vec<Spot>) {
+    let n = g.nodes.len()
+    for _ in 0..n {
+        let moved = false
+        for e in 0..g.edges.len() {
+            let (a, b) = ends(g, back, e)
+            if a != b && spots[b].rank < spots[a].rank + 1 { spots[b].rank = spots[a].rank + 1; moved = true }
+        }
+        if !moved { break }
+    }
+    // A node nothing leads to sits just before what it leads to.
+    let fed: Vec<bool> = Vec.filled(n, false)
+    let near: Vec<u64> = Vec.filled(n, u64.MAX)
+    for e in 0..g.edges.len() {
+        let (a, b) = ends(g, back, e)
+        if a == b { continue }
+        fed[b] = true
+        near[a] = std.num.min(near[a], spots[b].rank)
+    }
+    for i in 0..n { if !fed[i] && near[i] != u64.MAX && near[i] > 0 { spots[i].rank = near[i] - 1 } }
+}
+
+/// How many pairs of edges cross between neighbouring ranks.
+priv fn crossings(spots: Vec<Spot>, layers: Vec<Vec<u64>>) -> u64 {
+    let place: Vec<u64> = Vec.filled(spots.len(), 0)
+    for l in layers { for i in 0..l.len() { place[l[i]] = i } }
+    let total: u64 = 0
+    for l in layers {
+        let seen: Vec<u64> = []
+        for v in l {
+            let mine: Vec<u64> = []
+            for w in spots[v].down { mine.push(place[w]) }
+            for m in mine { for o in seen { if o > m { total += 1 } } }
+            for m in mine { seen.push(m) }
+        }
+    }
+    total
+}
+
+/// Reorders a rank by the average place of each node's neighbours.
+priv fn settle(spots: Vec<Spot>, mut layer: Vec<u64>, other: Vec<u64>, upward: bool) {
+    let place: Vec<u64> = Vec.filled(spots.len(), 0)
+    for i in 0..other.len() { place[other[i]] = i }
+    let keys: Vec<f32> = []
+    for i in 0..layer.len() {
+        let v = layer[i]
+        let near = if upward { spots[v].up.clone() } else { spots[v].down.clone() }
+        let sum: f32 = 0.0
+        for w in near { sum += place[w].to_f32() }
+        keys.push(if near.is_empty() { i.to_f32() } else { sum / near.len().to_f32() })
+    }
+    for i in 1..layer.len() {
+        let k = i
+        while k > 0 && keys[k] < keys[k - 1] {
+            let key = keys[k]
+            keys[k] = keys[k - 1]
+            keys[k - 1] = key
+            let v = layer[k]
+            layer[k] = layer[k - 1]
+            layer[k - 1] = v
+            k -= 1
+        }
+    }
+}
+
+priv fn copy_of(layers: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for l in layers { out.push(l.clone()) }
+    out
+}
+
+priv fn order(spots: Vec<Spot>, mut layers: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let best = copy_of(layers)
+    let fewest = crossings(spots, layers)
+    for round in 0..8u64 {
+        let n = layers.len()
+        for step in 1..n {
+            let r = if round % 2 == 0 { step } else { n - 1 - step }
+            let other = if round % 2 == 0 { layers[r - 1].clone() } else { layers[r + 1].clone() }
+            let layer = layers[r].clone()
+            settle(spots, mut layer, other, round % 2 == 0)
+            layers[r] = layer
+        }
+        let count = crossings(spots, layers)
+        if count < fewest { fewest = count; best = copy_of(layers) }
+    }
+    best
+}
+
+priv fn apart(spots: Vec<Spot>, a: u64, b: u64) -> f32 {
+    let gap: f32 = if spots[a].dummy || spots[b].dummy { 16.0 } else { 28.0 }
+    (spots[a].across + spots[b].across) / 2.0 + gap
+}
+
+/// Puts a rank as close as it can to where its nodes want to be, keeping their order and room.
+priv fn place(mut spots: Vec<Spot>, layer: Vec<u64>, want: Vec<f32>) {
+    let n = layer.len()
+    let offs: Vec<f32> = []
+    let x: f32 = 0.0
+    for i in 0..n {
+        if i > 0 { x += apart(spots, layer[i - 1], layer[i]) }
+        offs.push(x)
+    }
+    // Pool the neighbours that would cross over, each pool at its average.
+    let sums: Vec<f32> = []
+    let sizes: Vec<u64> = []
+    for i in 0..n {
+        let sum = want[i] - offs[i]
+        let size: u64 = 1
+        while !sums.is_empty() && sums[sums.len() - 1] / sizes[sizes.len() - 1].to_f32() >= sum / size.to_f32() {
+            sum += sums.pop() catch { NotFound {} => 0.0 }
+            size += sizes.pop() catch { NotFound {} => 0 }
+        }
+        sums.push(sum)
+        sizes.push(size)
+    }
+    let i: u64 = 0
+    for p in 0..sums.len() {
+        let mean = sums[p] / sizes[p].to_f32()
+        for _ in 0..sizes[p] { spots[layer[i]].pos = mean + offs[i]; i += 1 }
+    }
+}
+
+priv fn pull(mut spots: Vec<Spot>, layer: Vec<u64>, up: bool, down: bool) {
+    let want: Vec<f32> = []
+    for v in layer {
+        let sum: f32 = 0.0
+        let n: u64 = 0
+        if up { for w in spots[v].up.clone() { sum += spots[w].pos; n += 1 } }
+        if down { for w in spots[v].down.clone() { sum += spots[w].pos; n += 1 } }
+        want.push(if n == 0 { spots[v].pos } else { sum / n.to_f32() })
+    }
+    place(mut spots, layer, want)
+}
+
+priv fn spread(mut spots: Vec<Spot>, layers: Vec<Vec<u64>>) {
+    for l in layers {
+        let zero: Vec<f32> = Vec.filled(l.len(), 0.0)
+        place(mut spots, l, zero)
+    }
+    let n = layers.len()
+    for round in 0..10u64 {
+        for step in 1..n {
+            let r = if round % 2 == 0 { step } else { n - 1 - step }
+            pull(mut spots, layers[r].clone(), round % 2 == 0, round % 2 == 1)
+        }
+    }
+    for r in 0..n { pull(mut spots, layers[r].clone(), true, true) }
+}
+
+/// Words broken so no line is wider than a box should be.
+priv fn wrap(label: str) -> Vec<str> needs { vault.page.Metrics } {
+    let out: Vec<str> = []
+    for part in label.split("\n") {
+        let line: str = ""
+        for word in part.trim().split(" ") {
+            if word.is_empty() { continue }
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if !line.is_empty() && vault.page.Metrics.width(longer, vault.page.BODY, PT) > WIDEST {
+                out.push(line)
+                line = word.clone()
+            } else { line = longer }
+        }
+        out.push(line)
+    }
+    out
+}
+
+priv fn box_size(shape: Shape, tw: f32, th: f32) -> (f32, f32) {
+    let h = th + 18.0
+    match shape {
+        .Diamond => {
+            let tall = th * 2.0 + 16.0
+            (tw / (1.0 - th / tall) + 20.0, tall)
+        }
+        .Circle => {
+            let d = std.num.max(std.f32.sqrt(tw * tw + th * th) + 18.0, 48.0)
+            (d, d)
+        }
+        .Stadium | .Hexagon => (tw + 44.0, h)
+        .Sub => (tw + 44.0, h)
+        .Store => (tw + 30.0, h + 10.0)
+        .Rect | .Round => (std.num.max(tw + 30.0, 52.0), h)
+    }
+}
+
+/// Draws the node `shape` filling `x, y, w, h`.
+priv fn outline(mut d: Drawing, shape: Shape, x: f32, y: f32, w: f32, h: f32) {
+    let line: f32 = 1.3
+    if shape == .Diamond || shape == .Hexagon {
+        let cy = y + h / 2.0
+        let cut: f32 = if shape == .Diamond { w / 2.0 } else { std.num.min(h / 2.0, 16.0) }
+        let px: [f32; 6] = [x, x + cut, x + w - cut, x + w, x + w - cut, x + cut]
+        let py: [f32; 6] = [cy, y, y, cy, y + h, y + h]
+        for i in 1..5u64 {
+            d.tris.push(Tri { ax: px[0], ay: py[0], bx: px[i], by: py[i], cx: px[i + 1], cy: py[i + 1], ink: .Fill })
+        }
+        for i in 0..6u64 {
+            let j = (i + 1) % 6
+            d.strokes.push(Stroke { x0: px[i], y0: py[i], x1: px[j], y1: py[j], width: line, ink: .Border })
+        }
+        return
+    }
+    let radius: f32 = match shape {
+        .Round => 10.0
+        .Stadium | .Circle => std.num.min(w, h) / 2.0
+        .Store => 16.0
+        _ => 5.0
+    }
+    d.rects.push(Rect { x, y, w, h, radius, ink: .Border })
+    d.rects.push(Rect { x: x + line, y: y + line, w: w - line * 2.0, h: h - line * 2.0, radius: std.num.max(radius - line, 0.0), ink: .Fill })
+    if shape == .Sub {
+        d.rects.push(Rect { x: x + 8.0, y, w: line, h, radius: 0.0, ink: .Border })
+        d.rects.push(Rect { x: x + w - 8.0 - line, y, w: line, h, radius: 0.0, ink: .Border })
+    }
+}
+
+priv fn segment(mut d: Drawing, x0: f32, y0: f32, x1: f32, y1: f32, style: Style) {
+    let width: f32 = if style == .Thick { 2.8 } else { 1.4 }
+    if style != .Dotted { d.strokes.push(Stroke { x0, y0, x1, y1, width, ink: .Wire }); return }
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len <= 0.0 { return }
+    let run: f32 = 0.0
+    while run < len && d.strokes.len() <= MAX_STROKES {
+        let end = std.num.min(run + 4.0, len)
+        d.strokes.push(Stroke { x0: x0 + dx * run / len, y0: y0 + dy * run / len, x1: x0 + dx * end / len, y1: y0 + dy * end / len, width, ink: .Wire })
+        run += 9.0
+    }
+}
+
+/// An arrow head with its tip at `x, y`, coming from `fx, fy`. Returns where the line should stop.
+priv fn arrow(mut d: Drawing, x: f32, y: f32, fx: f32, fy: f32) -> (f32, f32) {
+    let dx = x - fx
+    let dy = y - fy
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len <= 0.0 { return (x, y) }
+    let ux = dx / len
+    let uy = dy / len
+    let bx = x - ux * 9.0
+    let by = y - uy * 9.0
+    d.tris.push(Tri { ax: x, ay: y, bx: bx - uy * 4.6, by: by + ux * 4.6, cx: bx + uy * 4.6, cy: by - ux * 4.6, ink: .Wire })
+    (x - ux * 8.0, y - uy * 8.0)
+}
+
+/// A line through `xs, ys`, with its arrow heads.
+priv fn wire(mut d: Drawing, mut xs: Vec<f32>, mut ys: Vec<f32>, style: Style, head: bool, tail: bool) {
+    if style == .Hidden || xs.len() < 2 { return }
+    let n = xs.len()
+    if head {
+        let (x, y) = arrow(mut d, xs[n - 1], ys[n - 1], xs[n - 2], ys[n - 2])
+        xs[n - 1] = x
+        ys[n - 1] = y
+    }
+    if tail {
+        let (x, y) = arrow(mut d, xs[0], ys[0], xs[1], ys[1])
+        xs[0] = x
+        ys[0] = y
+    }
+    for i in 1..n { segment(mut d, xs[i - 1], ys[i - 1], xs[i], ys[i], style) }
+}
+
+/// From across and along the ranks to the page, for the way the chart runs.
+@derive(Copy)
+priv struct Turn { flat: bool, turned: bool, total: f32 }
+
+priv fn Turn.point(t: Turn, across: f32, along: f32) -> (f32, f32) {
+    let run = if t.turned { t.total - along } else { along }
+    if t.flat { (run, across) } else { (across, run) }
+}
+
+priv fn lay(g: Graph) -> Drawing needs { vault.page.Metrics } {
+    let n = g.nodes.len()
+    let flat = g.dir == .Right || g.dir == .Left
+    let turned = g.dir == .Up || g.dir == .Left
+    let texts: Vec<Vec<str>> = []
+    let widths: Vec<f32> = []
+    let heights: Vec<f32> = []
+    let spots: Vec<Spot> = []
+    for node in g.nodes {
+        let lines = wrap(node.label)
+        let tw: f32 = 0.0
+        for l in lines { tw = std.num.max(tw, vault.page.Metrics.width(l, vault.page.BODY, PT)) }
+        let (w, h) = box_size(node.shape, tw, lines.len().to_f32() * ROW)
+        texts.push(lines)
+        widths.push(w)
+        heights.push(h)
+        spots.push(Spot { across: if flat { h } else { w }, along: if flat { w } else { h } })
+    }
+    let back: Vec<bool> = Vec.filled(g.edges.len(), false)
+    let seen = cycles(g, mut back)
+    ranks(g, back, mut spots)
+    let deepest: u64 = 0
+    for s in spots { deepest = std.num.max(deepest, s.rank) }
+    let layers: Vec<Vec<u64>> = []
+    for _ in 0..deepest + 1 { layers.push([]) }
+    // Ranks start in the order the nodes are first met, which keeps branches together.
+    let by_seen: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n { by_seen[seen[i]] = i }
+    for i in by_seen { let r = spots[i].rank; layers[r].push(i) }
+    let chains: Vec<Vec<u64>> = []
+    for e in 0..g.edges.len() {
+        let (a, b) = ends(g, back, e)
+        let chain: Vec<u64> = [a]
+        if a != b {
+            let prev = a
+            let r = spots[a].rank + 1
+            while r < spots[b].rank {
+                let v = spots.len()
+                spots.push(Spot { rank: r, across: 2.0, dummy: true })
+                layers[r].push(v)
+                spots[prev].down.push(v)
+                spots[v].up.push(prev)
+                chain.push(v)
+                prev = v
+                r += 1
+            }
+            spots[prev].down.push(b)
+            spots[b].up.push(prev)
+            chain.push(b)
+        }
+        chains.push(chain)
+    }
+    let layers = order(spots, mut layers)
+    spread(mut spots, layers)
+
+    // Room between ranks, wider where an edge has something written on it.
+    let gaps: Vec<f32> = Vec.filled(layers.len(), 40.0)
+    for e in 0..g.edges.len() {
+        if g.edges[e].label.is_empty() || chains[e].len() < 2 { continue }
+        let r = spots[chains[e][(chains[e].len() - 1) / 2]].rank
+        let need: f32 = if flat { vault.page.Metrics.width(g.edges[e].label, vault.page.BODY, PT - 1.0) + 44.0 } else { 56.0 }
+        gaps[r] = std.num.max(gaps[r], need)
+    }
+    let tops: Vec<f32> = []
+    let thick: Vec<f32> = []
+    let run: f32 = 8.0
+    for r in 0..layers.len() {
+        let t: f32 = 0.0
+        for v in layers[r] { t = std.num.max(t, spots[v].along) }
+        tops.push(run)
+        thick.push(t)
+        run += t + (if r + 1 < layers.len() { gaps[r] } else { 0.0 })
+    }
+    let total_along = run + 8.0
+    let lo: f32 = 0.0
+    let hi: f32 = 0.0
+    let first = true
+    for s in spots {
+        let a = s.pos - s.across / 2.0
+        let z = s.pos + s.across / 2.0
+        if first || a < lo { lo = a }
+        if first || z > hi { hi = z }
+        first = false
+    }
+    // Room on the far side for edges from a node to itself.
+    let looped = false
+    for e in g.edges { if e.from == e.to { looped = true } }
+    let shift = 8.0 - lo
+    for i in 0..spots.len() { spots[i].pos += shift }
+    let total_across = hi - lo + 16.0 + (if looped { 30.0 } else { 0.0 })
+
+    let d = Drawing { w: if flat { total_along } else { total_across }, h: if flat { total_across } else { total_along } }
+    let turn = Turn { flat, turned, total: total_along }
+
+    for e in 0..g.edges.len() {
+        let chain = chains[e].clone()
+        let edge_from = g.edges[e].from
+        if chain.len() < 2 {
+            let v = edge_from
+            let side = spots[v].pos + spots[v].across / 2.0
+            let mid = tops[spots[v].rank] + thick[spots[v].rank] / 2.0
+            let across: [f32; 4] = [side, side + 22.0, side + 22.0, side]
+            let along: [f32; 4] = [mid - 8.0, mid - 8.0, mid + 8.0, mid + 8.0]
+            let xs: Vec<f32> = []
+            let ys: Vec<f32> = []
+            for i in 0..4u64 { let (x, y) = turn.point(across[i], along[i]); xs.push(x); ys.push(y) }
+            wire(mut d, mut xs, mut ys, g.edges[e].style, g.edges[e].head, false)
+            continue
+        }
+        // Edges joining the same two nodes run side by side.
+        let twins: u64 = 0
+        let mine: u64 = 0
+        for k in 0..g.edges.len() {
+            let c = chains[k].clone()
+            if c.len() < 2 || c[0] != chain[0] || c[c.len() - 1] != chain[chain.len() - 1] { continue }
+            if k < e { mine += 1 }
+            twins += 1
+        }
+        let lean = mine.to_f32() * 16.0 - (twins - 1).to_f32() * 8.0
+        let across: Vec<f32> = []
+        let along: Vec<f32> = []
+        for i in 0..chain.len() {
+            let v = chain[i]
+            let r = spots[v].rank
+            let c = spots[v].pos + lean
+            let mid = tops[r] + thick[r] / 2.0
+            if i == 0 { across.push(c); along.push(mid + spots[v].along / 2.0) }
+            else if i + 1 == chain.len() { across.push(c); along.push(mid - spots[v].along / 2.0) }
+            else {
+                across.push(c)
+                along.push(tops[r])
+                across.push(c)
+                along.push(tops[r] + thick[r])
+            }
+        }
+        let xs: Vec<f32> = []
+        let ys: Vec<f32> = []
+        for i in 0..across.len() { let (x, y) = turn.point(across[i], along[i]); xs.push(x); ys.push(y) }
+        // A back edge was laid out backwards, so its arrows swap ends.
+        let head = if back[e] { g.edges[e].tail } else { g.edges[e].head }
+        let tail = if back[e] { g.edges[e].head } else { g.edges[e].tail }
+        wire(mut d, mut xs, mut ys, g.edges[e].style, head, tail)
+        if !g.edges[e].label.is_empty() {
+            let m = (xs.len() - 1) / 2
+            let x = (xs[m] + xs[m + 1]) / 2.0
+            let y = (ys[m] + ys[m + 1]) / 2.0
+            let text: str = g.edges[e].label.replace("\n", " ")
+            let tw = vault.page.Metrics.width(text, vault.page.BODY, PT - 1.0)
+            d.rects.push(Rect { x: x - tw / 2.0 - 5.0, y: y - 10.0, w: tw + 10.0, h: 20.0, radius: 5.0, ink: .Back })
+            d.words.push(Word { x: x - tw / 2.0, y: y - 9.0, w: tw, text, ink: .Note })
+        }
+    }
+    for i in 0..n {
+        let (cx, cy) = turn.point(spots[i].pos, tops[spots[i].rank] + thick[spots[i].rank] / 2.0)
+        outline(mut d, g.nodes[i].shape, cx - widths[i] / 2.0, cy - heights[i] / 2.0, widths[i], heights[i])
+        let top = cy - texts[i].len().to_f32() * ROW / 2.0
+        for k in 0..texts[i].len() {
+            let text: str = texts[i][k].clone()
+            let tw = vault.page.Metrics.width(text, vault.page.BODY, PT)
+            d.words.push(Word { x: cx - tw / 2.0, y: top + k.to_f32() * ROW, w: tw, text, ink: .Text })
+        }
+    }
+    d
+}
+
+/// Shrinks the whole drawing to fit `width`.
+priv fn fit(mut d: Drawing, width: f32) {
+    if d.w <= width || d.w <= 0.0 { return }
+    let k = width / d.w
+    d.w *= k
+    d.h *= k
+    d.size *= k
+    for i in 0..d.rects.len() {
+        d.rects[i].x *= k
+        d.rects[i].y *= k
+        d.rects[i].w *= k
+        d.rects[i].h *= k
+        d.rects[i].radius *= k
+    }
+    for i in 0..d.strokes.len() {
+        d.strokes[i].x0 *= k
+        d.strokes[i].y0 *= k
+        d.strokes[i].x1 *= k
+        d.strokes[i].y1 *= k
+        d.strokes[i].width *= std.num.max(k, 0.7)
+    }
+    for i in 0..d.tris.len() {
+        d.tris[i].ax *= k
+        d.tris[i].ay *= k
+        d.tris[i].bx *= k
+        d.tris[i].by *= k
+        d.tris[i].cx *= k
+        d.tris[i].cy *= k
+    }
+    for i in 0..d.words.len() {
+        d.words[i].x *= k
+        d.words[i].y *= k
+        d.words[i].w *= k
+    }
+}
+
+/// The drawing of the flowchart in `src`, no wider than `width`, or `.None` to show the code.
+pub fn draw(src: str, width: f32) -> Option<Drawing> needs { vault.page.Metrics } {
+    let g = parse(src)?
+    let d = lay(g)
+    if d.strokes.len() > MAX_STROKES { return .None }
+    fit(mut d, width)
+    .Some(d)
+}
